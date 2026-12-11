@@ -389,3 +389,50 @@ export function dashboardSummary(
       .sort((a, b) => (a.shipping?.expectedOn ?? "").localeCompare(b.shipping?.expectedOn ?? "")),
   };
 }
+
+/** Journal des échanges avec un fournisseur. Rien n'est envoyé d'ici : on note ce qui a été dit. */
+export const SUPPLIER_CHANNELS = ["whatsapp", "wechat", "email", "phone", "other"] as const;
+export type SupplierChannel = (typeof SUPPLIER_CHANNELS)[number];
+
+const CHANNEL_LABELS: Record<SupplierChannel, string> = {
+  whatsapp: "WhatsApp",
+  wechat: "WeChat",
+  email: "E-mail",
+  phone: "Appel",
+  other: "Autre",
+};
+
+export function supplierChannelLabel(channel: SupplierChannel): string {
+  return CHANNEL_LABELS[channel];
+}
+
+export function isSupplierChannel(value: unknown): value is SupplierChannel {
+  return typeof value === "string" && (SUPPLIER_CHANNELS as readonly string[]).includes(value);
+}
+
+export type SupplierMessage = {
+  id: string;
+  supplierId: string;
+  /** out = écrit par la boutique, in = reçu du fournisseur. */
+  direction: "out" | "in";
+  channel: SupplierChannel;
+  body: string;
+  createdBy: string | null;
+  createdAt: string;
+};
+
+export type SupplierMessageDraft = Pick<SupplierMessage, "supplierId" | "direction" | "channel" | "body">;
+
+export function validateSupplierMessage(draft: SupplierMessageDraft): string[] {
+  const body = draft.body.trim();
+  if (body.length === 0) return ["Écrivez le message."];
+  if (body.length > 4000) return ["Le message est trop long (4 000 caractères au plus)."];
+  return [];
+}
+
+/** Lien WhatsApp vers le fournisseur (message prérempli), ou null sans numéro utilisable. */
+export function supplierWhatsappLink(phone: string, text = ""): string | null {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) return null;
+  return text ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}` : `https://wa.me/${digits}`;
+}

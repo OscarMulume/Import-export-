@@ -18,12 +18,16 @@ import {
   isPurchaseStatus,
   validatePurchase,
   validateSupplier,
+  validateSupplierMessage,
   type Purchase,
   type PurchaseDraft,
   type PurchaseStatus,
   type Supplier,
   type SupplierDraft,
+  type SupplierMessage,
+  type SupplierMessageDraft,
 } from "../purchases";
+import { demoSlides, validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -43,6 +47,7 @@ export const LOCAL_STORE_KEY = "ie.store.v2";
 export const LOCAL_ORDERS_KEY = "ie.orders.v2";
 export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
 export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
+export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
 
 /** En démonstration locale, la personne devant l'écran est le propriétaire. */
 const LOCAL_SESSION: AdminSession = {
@@ -123,6 +128,7 @@ export function createLocalBackend(
           const defaults = demoSnapshot().settings;
           return {
             ...parsed,
+            slides: Array.isArray(parsed.slides) ? parsed.slides : demoSlides(parsed.products),
             settings: {
               ...defaults,
               ...parsed.settings,
@@ -201,6 +207,28 @@ export function createLocalBackend(
   function writeSuppliers(suppliers: Supplier[]): void {
     try {
       storage.setItem(LOCAL_SUPPLIERS_KEY, JSON.stringify(suppliers.slice(0, 500)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function readMessages(): SupplierMessage[] {
+    try {
+      const raw = storage.getItem(LOCAL_SUPPLIER_MESSAGES_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (m): m is SupplierMessage => isRecord(m) && typeof m.id === "string" && typeof m.supplierId === "string",
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeMessages(messages: SupplierMessage[]): void {
+    try {
+      storage.setItem(LOCAL_SUPPLIER_MESSAGES_KEY, JSON.stringify(messages.slice(-2000)));
     } catch {
       throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
     }
@@ -591,6 +619,66 @@ export function createLocalBackend(
       const created: Supplier = { id: newId(), ...fields };
       writeSuppliers([...suppliers, created]);
       return created;
+    },
+
+    async listSupplierMessages(supplierId: string) {
+      return readMessages()
+        .filter((m) => m.supplierId === supplierId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+
+    async addSupplierMessage(draft: SupplierMessageDraft) {
+      const errors = validateSupplierMessage(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      if (!readSuppliers().some((s) => s.id === draft.supplierId)) {
+        throw new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+      }
+      const message: SupplierMessage = {
+        id: newId(),
+        supplierId: draft.supplierId,
+        direction: draft.direction,
+        channel: draft.channel,
+        body: draft.body.trim(),
+        createdBy: LOCAL_SESSION.email,
+        createdAt: now().toISOString(),
+      };
+      writeMessages([...readMessages(), message]);
+      return message;
+    },
+
+    async savePromoSlide(draft: PromoSlideDraft) {
+      const errors = validateSlide(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const snapshot = readSnapshot();
+      const slides = snapshot.slides ?? [];
+      if (draft.productId && !snapshot.products.some((p) => p.id === draft.productId)) {
+        throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      }
+      const fields = {
+        title: draft.title.trim(),
+        subtitle: draft.subtitle.trim(),
+        imageUrl: draft.imageUrl || null,
+        productId: draft.productId || null,
+        position: Math.max(0, Math.floor(draft.position)),
+        active: draft.active,
+      };
+      let saved: PromoSlide;
+      if (draft.id) {
+        const index = slides.findIndex((s) => s.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Affiche introuvable.");
+        saved = { ...slides[index], ...fields };
+        slides[index] = saved;
+      } else {
+        saved = { id: newId(), ...fields };
+        slides.push(saved);
+      }
+      writeSnapshot({ ...snapshot, slides });
+      return saved;
+    },
+
+    async deletePromoSlide(id: string) {
+      const snapshot = readSnapshot();
+      writeSnapshot({ ...snapshot, slides: (snapshot.slides ?? []).filter((s) => s.id !== id) });
     },
   };
 

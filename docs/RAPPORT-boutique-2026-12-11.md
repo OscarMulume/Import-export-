@@ -62,6 +62,24 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
   pawaPay et FlexPay (aucun compte marchand).
 - Hors de cette mission : la messagerie mail sécurisée pour l'application Laïka (tâche séparée).
 
+## Étape 6 (en pause, 11/12 19:05 Kinshasa)
+
+Oscar a donné le feu vert pour la mise en ligne, puis a fait passer l'application Malaïka en priorité.
+Travail mis en lieu sûr, rien appliqué en ligne :
+
+- Fait (non branché à l'écran) : migration `20261211000400_vitrine_messages.sql` (carrousel « meilleurs
+  produits », journal des échanges fournisseurs), `src/lib/promo.ts`, lien WhatsApp fournisseur, méthodes
+  correspondantes dans les deux backends.
+- Reste : écran du carrousel (accueil + onglet admin), écran des échanges fournisseurs, tests SQL de la
+  migration 400, puis mise en ligne (migrations 200 à 400, compte propriétaire, variables Pages, fusion de
+  la PR, réglages de connexion Supabase).
+- Wave : agréé le 17/11/2026 ; aucune source ne montre encore une ouverture au public en RDC. Wave a une
+  API de paiement documentée (docs.wave.com/checkout), mais les exemples sont en XOF et le CDF n'y figure
+  pas ; une clé s'obtient depuis un compte Wave Business. À intégrer quand Oscar aura ce compte en RDC.
+- Adresse e-mail professionnelle gratuite : il faut d'abord un nom de domaine (payant). Ensuite : Zoho Mail
+  « Forever Free » (5 utilisateurs, 5 Go, sans IMAP, selon les régions) ou Cloudflare Email Routing
+  (réception gratuite renvoyée vers Gmail). Sans domaine : une adresse Gmail dédiée à la boutique.
+
 ## Questions pour Oscar
 
 1. Produits réels : nom, catégorie, prix USD et CDF, quantité reçue, photos.

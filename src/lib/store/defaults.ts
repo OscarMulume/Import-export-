@@ -1,4 +1,5 @@
 import { demoProducts } from "../catalogue";
+import { demoSlides } from "../promo";
 import { site } from "../site";
 import { demoZones } from "./kinshasa";
 import type { StoreSettings, StoreSnapshot } from "./types";
@@ -24,8 +25,10 @@ export function defaultSettings(): StoreSettings {
 }
 
 export function demoSnapshot(): StoreSnapshot {
+  const products = demoProducts.map((product) => ({ ...product, tone: { ...product.tone } }));
   return {
-    products: demoProducts.map((product) => ({ ...product, tone: { ...product.tone } })),
+    products,
+    slides: demoSlides(products),
     zones: demoZones.map((zone) => ({ ...zone, communes: [...zone.communes], fee: { ...zone.fee } })),
     settings: defaultSettings(),
   };

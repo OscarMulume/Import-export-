@@ -3,7 +3,16 @@ import type { CartLine } from "../cart";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
 import type { PaymentMethodId } from "../payment";
-import type { Purchase, PurchaseDraft, PurchaseStatus, Supplier, SupplierDraft } from "../purchases";
+import type { PromoSlide, PromoSlideDraft } from "../promo";
+import type {
+  Purchase,
+  PurchaseDraft,
+  PurchaseStatus,
+  Supplier,
+  SupplierDraft,
+  SupplierMessage,
+  SupplierMessageDraft,
+} from "../purchases";
 
 export type DeliveryZone = {
   id: string;
@@ -38,6 +47,8 @@ export type StoreSnapshot = {
   products: Product[];
   zones: DeliveryZone[];
   settings: StoreSettings;
+  /** Carrousel de la page d'accueil (absent des anciennes sauvegardes du navigateur). */
+  slides?: PromoSlide[];
 };
 
 export type PlaceOrderInput = {
@@ -142,4 +153,9 @@ export interface StoreBackend {
 
   listSuppliers(): Promise<Supplier[]>;
   saveSupplier(draft: SupplierDraft): Promise<Supplier>;
+  listSupplierMessages(supplierId: string): Promise<SupplierMessage[]>;
+  addSupplierMessage(draft: SupplierMessageDraft): Promise<SupplierMessage>;
+
+  savePromoSlide(draft: PromoSlideDraft): Promise<PromoSlide>;
+  deletePromoSlide(id: string): Promise<void>;
 }

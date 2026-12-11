@@ -2,16 +2,21 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Product } from "../catalogue";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
+import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import {
   isPurchaseStatus,
+  isSupplierChannel,
   isTransportMode,
   validatePurchase,
   validateSupplier,
+  validateSupplierMessage,
   type Purchase,
   type PurchaseDraft,
   type PurchaseStatus,
   type Supplier,
   type SupplierDraft,
+  type SupplierMessage,
+  type SupplierMessageDraft,
 } from "../purchases";
 import { isCategorySlug } from "../site";
 import { defaultSettings } from "./defaults";
@@ -41,6 +46,30 @@ function num(value: unknown): number {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function mapSlideRow(row: Row): PromoSlide {
+  return {
+    id: str(row.id),
+    title: str(row.title),
+    subtitle: str(row.subtitle),
+    imageUrl: str(row.image_url) || null,
+    productId: str(row.product_id) || null,
+    position: num(row.position),
+    active: row.active === true,
+  };
+}
+
+function mapMessageRow(row: Row): SupplierMessage {
+  return {
+    id: str(row.id),
+    supplierId: str(row.supplier_id),
+    direction: row.direction === "in" ? "in" : "out",
+    channel: isSupplierChannel(row.channel) ? row.channel : "other",
+    body: str(row.body),
+    createdBy: str(row.created_by) || null,
+    createdAt: str(row.created_at),
+  };
 }
 
 export function mapProductRow(row: Row): Product {
@@ -357,15 +386,18 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     kind: "supabase",
 
     async loadSnapshot(): Promise<StoreSnapshot> {
-      const [products, zones, settings] = await Promise.all([
+      const [products, zones, settings, slides] = await Promise.all([
         client.from("ie_products").select("*").order("sort").order("name"),
         client.from("ie_delivery_zones").select("*").order("sort"),
         client.from("ie_settings").select("*").eq("id", 1).maybeSingle(),
+        client.from("ie_promo_slides").select("*").order("position").limit(50),
       ]);
       const error = products.error ?? zones.error ?? settings.error;
       if (error) throw toStoreError(error);
       return {
         products: (products.data ?? []).map(mapProductRow),
+        // Sans la table (migration pas encore appliquée), la boutique marche sans carrousel.
+        slides: slides.error ? [] : (slides.data ?? []).map(mapSlideRow),
         zones: (zones.data ?? []).map(mapZoneRow),
         settings: mapSettingsRow(settings.data),
       };
@@ -610,6 +642,58 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async removeTeamMember(email: string) {
       return mapTeam(await rpc<unknown>("ie_remove_admin", { p_email: email }));
+    },
+
+    async listSupplierMessages(supplierId: string) {
+      const { data, error } = await client
+        .from("ie_supplier_messages")
+        .select("*")
+        .eq("supplier_id", supplierId)
+        .order("created_at")
+        .limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapMessageRow);
+    },
+
+    async addSupplierMessage(draft: SupplierMessageDraft) {
+      const errors = validateSupplierMessage(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const { data, error } = await client
+        .from("ie_supplier_messages")
+        .insert({
+          supplier_id: draft.supplierId,
+          direction: draft.direction,
+          channel: draft.channel,
+          body: draft.body.trim(),
+        })
+        .select()
+        .single();
+      if (error) throw toStoreError(error);
+      return mapMessageRow(data);
+    },
+
+    async savePromoSlide(draft: PromoSlideDraft) {
+      const errors = validateSlide(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const fields = {
+        title: draft.title.trim(),
+        subtitle: draft.subtitle.trim(),
+        image_url: draft.imageUrl || null,
+        product_id: draft.productId || null,
+        position: Math.max(0, Math.floor(draft.position)),
+        active: draft.active,
+      };
+      const query = draft.id
+        ? client.from("ie_promo_slides").update(fields).eq("id", draft.id)
+        : client.from("ie_promo_slides").insert(fields);
+      const { data, error } = await query.select().single();
+      if (error) throw toStoreError(error);
+      return mapSlideRow(data);
+    },
+
+    async deletePromoSlide(id: string) {
+      const { error } = await client.from("ie_promo_slides").delete().eq("id", id);
+      if (error) throw toStoreError(error);
     },
   };
 
