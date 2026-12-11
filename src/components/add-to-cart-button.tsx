@@ -5,13 +5,15 @@ import { useCart } from "@/lib/cart-context";
 
 export function AddToCartButton({
   productId,
+  stock,
   className = "btn btn-primary w-full",
 }: {
   productId: string;
+  stock: number;
   className?: string;
 }) {
-  const { add } = useCart();
-  const [added, setAdded] = useState(false);
+  const { add, lines } = useCart();
+  const [message, setMessage] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -20,20 +22,36 @@ export function AddToCartButton({
     };
   }, []);
 
-  function handleClick() {
-    add(productId);
-    setAdded(true);
+  const inCart = lines.find((line) => line.productId === productId)?.quantity ?? 0;
+  const soldOut = stock <= 0;
+  const limitReached = !soldOut && inCart >= stock;
+
+  function flash(text: string) {
+    setMessage(text);
     if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setAdded(false), 1600);
+    timer.current = window.setTimeout(() => setMessage(null), 1800);
+  }
+
+  function handleClick() {
+    if (soldOut) return;
+    if (limitReached) {
+      flash(`Stock maximum atteint (${stock})`);
+      return;
+    }
+    add(productId);
+    flash("Ajouté au panier");
   }
 
   return (
     <button
       type="button"
-      className={added ? `${className} animate-pop` : className}
+      className={message ? `${className} animate-pop` : className}
       onClick={handleClick}
+      disabled={soldOut}
     >
-      <span aria-live="polite">{added ? "Ajouté au panier" : "Ajouter au panier"}</span>
+      <span aria-live="polite">
+        {soldOut ? "Rupture de stock" : (message ?? "Ajouter au panier")}
+      </span>
     </button>
   );
 }

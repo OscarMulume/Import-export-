@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createLocalBackend, type KeyValueStorage } from "./local-backend";
+import type { StoreBackend } from "./types";
+
+function memoryStorage(): KeyValueStorage {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+  };
+}
+
+const customer = {
+  name: "Client Démo",
+  phone: "+243 820 000 002",
+  commune: "Limete",
+  address: "Avenue des Poids lourds 5, Limete",
+};
+
+let store: StoreBackend;
+
+beforeEach(() => {
+  store = createLocalBackend(memoryStorage(), { now: () => new Date(2026, 11, 11), random: () => 0.42 });
+});
+
+async function stock(id: string): Promise<number> {
+  const snapshot = await store.loadSnapshot();
+  return snapshot.products.find((p) => p.id === id)?.stock ?? -1;
+}
+
+describe("boutique locale (démonstration)", () => {
+  it("part du catalogue et des 4 zones de démonstration", async () => {
+    const snapshot = await store.loadSnapshot();
+    expect(snapshot.products).toHaveLength(9);
+    expect(snapshot.zones.map((z) => z.id)).toEqual(["centre", "sud", "ouest", "est"]);
+    expect(snapshot.settings.cashOnDelivery).toBe(true);
+  });
+
+  it("enregistre une commande, ajoute la livraison et décrémente le stock", async () => {
+    const order = await store.placeOrder({
+      customer,
+      lines: [{ productId: "acc-001", quantity: 2 }],
+      paymentMethod: "cash",
+    });
+    expect(order.zone.id).toBe("sud");
+    expect(order.subtotal).toEqual({ usd: 32, cdf: 90000 });
+    expect(order.totals).toEqual({ usd: 35, cdf: 98400 });
+    expect(await stock("acc-001")).toBe(8);
+  });
+
+  it("refuse plus que le stock disponible", async () => {
+    await expect(
+      store.placeOrder({ customer, lines: [{ productId: "acc-001", quantity: 11 }], paymentMethod: "cash" }),
+    ).rejects.toMatchObject({ code: "OUT_OF_STOCK" });
+    expect(await stock("acc-001")).toBe(10);
+  });
+
+  it("suit une commande avec la référence et le téléphone seulement", async () => {
+    const order = await store.placeOrder({
+      customer,
+      lines: [{ productId: "ele-001", quantity: 1 }],
+      paymentMethod: "mpesa",
+    });
+    expect(await store.trackOrder(order.reference, "0999999999")).toBeNull();
+    expect((await store.trackOrder(order.reference.toLowerCase(), "0820000002"))?.reference).toBe(
+      order.reference,
+    );
+    const declared = await store.declarePayment(order.reference, customer.phone);
+    expect(declared.status).toBe("awaiting_confirmation");
+  });
+
+  it("remet le stock en rayon une seule fois à l'annulation", async () => {
+    const order = await store.placeOrder({
+      customer,
+      lines: [{ productId: "vet-002", quantity: 4 }],
+      paymentMethod: "cash",
+    });
+    expect(await stock("vet-002")).toBe(6);
+    await store.setOrderStatus(order.reference, "cancelled");
+    await store.setOrderStatus(order.reference, "cancelled");
+    expect(await stock("vet-002")).toBe(10);
+    await expect(store.setOrderStatus(order.reference, "paid")).rejects.toThrow();
+  });
+
+  it("crée un produit, ajuste son stock et le retire de la vente", async () => {
+    const created = await store.saveProduct({
+      slug: "",
+      name: "Pagne wax 6 yards",
+      category: "vetements",
+      description: "Arrivage de test.",
+      price: { usd: 20, cdf: 56000 },
+      active: true,
+      tone: { from: "#7c3aed", to: "#db2777" },
+      demo: false,
+      initialStock: 5,
+    });
+    expect(created.slug).toBe("pagne-wax-6-yards");
+    expect(created.stock).toBe(5);
+    expect(await store.adjustStock(created.id, 10, "restock")).toBe(15);
+    await expect(store.adjustStock(created.id, -100, "correction")).rejects.toThrow();
+    await store.saveProduct({ ...created, active: false });
+    await expect(
+      store.placeOrder({ customer, lines: [{ productId: created.id, quantity: 1 }], paymentMethod: "cash" }),
+    ).rejects.toMatchObject({ code: "PRODUCT_UNAVAILABLE" });
+  });
+
+  it("refuse le paiement à la livraison quand il est désactivé", async () => {
+    const { settings } = await store.loadSnapshot();
+    await store.saveSettings({ ...settings, cashOnDelivery: false });
+    await expect(
+      store.placeOrder({ customer, lines: [{ productId: "acc-001", quantity: 1 }], paymentMethod: "cash" }),
+    ).rejects.toMatchObject({ code: "CASH_DISABLED" });
+  });
+
+  it("refuse une commune non desservie", async () => {
+    const { zones } = await store.loadSnapshot();
+    await store.saveZone({ ...zones[3], active: false });
+    await expect(
+      store.placeOrder({
+        customer: { ...customer, commune: "Maluku" },
+        lines: [{ productId: "acc-001", quantity: 1 }],
+        paymentMethod: "cash",
+      }),
+    ).rejects.toMatchObject({ code: "UNKNOWN_COMMUNE" });
+  });
+});

@@ -1,0 +1,382 @@
+import type { Product } from "../catalogue";
+import { resolveCart } from "../cart";
+import { isValidQuantity } from "../money";
+import {
+  buildOrder,
+  generateOrderReference,
+  isOrderStatus,
+  phoneKey,
+  validateCustomer,
+  type Order,
+  type OrderStatus,
+} from "../order";
+import { isPaymentMethodId } from "../payment";
+import { demoSnapshot } from "./defaults";
+import { zoneForCommune } from "./kinshasa";
+import {
+  StoreError,
+  type AdminSession,
+  type DeliveryZone,
+  type PlaceOrderInput,
+  type ProductDraft,
+  type StockReason,
+  type StoreBackend,
+  type StoreSettings,
+  type StoreSnapshot,
+} from "./types";
+
+export const LOCAL_STORE_KEY = "ie.store.v2";
+export const LOCAL_ORDERS_KEY = "ie.orders.v2";
+const MAX_LOCAL_ORDERS = 100;
+
+export type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isSnapshot(value: unknown): value is StoreSnapshot {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.products) &&
+    Array.isArray(value.zones) &&
+    isRecord(value.settings) &&
+    value.products.every(
+      (p) =>
+        isRecord(p) &&
+        typeof p.id === "string" &&
+        typeof p.stock === "number" &&
+        isRecord(p.price) &&
+        isRecord(p.tone),
+    )
+  );
+}
+
+function isOrder(value: unknown): value is Order {
+  return (
+    isRecord(value) &&
+    typeof value.reference === "string" &&
+    isRecord(value.customer) &&
+    typeof value.customer.phone === "string" &&
+    Array.isArray(value.items) &&
+    isRecord(value.totals) &&
+    typeof value.status === "string" &&
+    isOrderStatus(value.status) &&
+    typeof value.paymentMethod === "string" &&
+    isPaymentMethodId(value.paymentMethod)
+  );
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Boutique de démonstration entièrement dans le navigateur : rien n'est envoyé.
+ * Reproduit les règles de la base Supabase (stock, totaux, statuts) pour que la
+ * démo se comporte comme la vraie boutique.
+ */
+export function createLocalBackend(
+  storage: KeyValueStorage,
+  options: { now?: () => Date; random?: () => number } = {},
+): StoreBackend {
+  const now = options.now ?? (() => new Date());
+  const random = options.random ?? Math.random;
+
+  function readSnapshot(): StoreSnapshot {
+    try {
+      const raw = storage.getItem(LOCAL_STORE_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (isSnapshot(parsed)) {
+          const defaults = demoSnapshot().settings;
+          return {
+            ...parsed,
+            settings: {
+              ...defaults,
+              ...parsed.settings,
+              mobileMoney: { ...defaults.mobileMoney, ...parsed.settings.mobileMoney },
+            },
+          };
+        }
+      }
+    } catch {
+      // Données illisibles : on repart de la démo.
+    }
+    return demoSnapshot();
+  }
+
+  function writeSnapshot(snapshot: StoreSnapshot): void {
+    try {
+      storage.setItem(LOCAL_STORE_KEY, JSON.stringify(snapshot));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function readOrders(): Order[] {
+    try {
+      const raw = storage.getItem(LOCAL_ORDERS_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter(isOrder) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeOrders(orders: Order[]): void {
+    try {
+      storage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(orders.slice(0, MAX_LOCAL_ORDERS)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function findOrderIndex(orders: Order[], reference: string): number {
+    const normalized = reference.trim().toUpperCase();
+    return orders.findIndex((order) => order.reference === normalized);
+  }
+
+  function restock(snapshot: StoreSnapshot, order: Order): void {
+    for (const item of order.items) {
+      const product = snapshot.products.find((p) => p.id === item.productId);
+      if (product) product.stock += item.quantity;
+    }
+  }
+
+  const backend: StoreBackend = {
+    kind: "local",
+
+    async loadSnapshot() {
+      return readSnapshot();
+    },
+
+    async placeOrder(input: PlaceOrderInput) {
+      const errors = validateCustomer(input.customer);
+      if (Object.keys(errors).length > 0) {
+        throw new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+      }
+
+      const snapshot = readSnapshot();
+      const zone = zoneForCommune(snapshot.zones, input.customer.commune.trim());
+      if (!zone) {
+        throw new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
+      }
+      if (input.paymentMethod === "cash" && !snapshot.settings.cashOnDelivery) {
+        throw new StoreError("CASH_DISABLED", "Le paiement à la livraison est désactivé.");
+      }
+      if (input.lines.length === 0) {
+        throw new StoreError("EMPTY_CART", "Le panier est vide.");
+      }
+
+      for (const line of input.lines) {
+        const product = snapshot.products.find((p) => p.id === line.productId);
+        if (!product || !product.active) {
+          throw new StoreError("PRODUCT_UNAVAILABLE", "Un article n’est plus disponible.");
+        }
+        if (!isValidQuantity(line.quantity)) {
+          throw new StoreError("UNKNOWN", "Quantité invalide.");
+        }
+        if (product.stock < line.quantity) {
+          throw new StoreError(
+            "OUT_OF_STOCK",
+            `Stock insuffisant pour « ${product.name} » (${product.stock} disponible${product.stock > 1 ? "s" : ""}).`,
+          );
+        }
+      }
+
+      if (resolveCart(input.lines, snapshot.products).length !== input.lines.length) {
+        throw new StoreError("PRODUCT_UNAVAILABLE", "Un article n’est plus disponible.");
+      }
+
+      const orders = readOrders();
+      const order = buildOrder({
+        customer: input.customer,
+        lines: input.lines,
+        products: snapshot.products,
+        zone,
+        paymentMethod: input.paymentMethod,
+        demo: true,
+        now: now(),
+        random,
+      });
+      for (let attempt = 0; attempt < 5 && findOrderIndex(orders, order.reference) !== -1; attempt += 1) {
+        order.reference = generateOrderReference(now(), random);
+      }
+
+      for (const line of input.lines) {
+        const product = snapshot.products.find((p) => p.id === line.productId);
+        if (product) product.stock -= line.quantity;
+      }
+
+      writeSnapshot(snapshot);
+      writeOrders([order, ...orders]);
+      return order;
+    },
+
+    async trackOrder(reference, phone) {
+      const key = phoneKey(phone);
+      if (key.length < 8) return null;
+      const orders = readOrders();
+      const index = findOrderIndex(orders, reference);
+      if (index === -1) return null;
+      return phoneKey(orders[index].customer.phone) === key ? orders[index] : null;
+    },
+
+    async declarePayment(reference, phone) {
+      const orders = readOrders();
+      const index = findOrderIndex(orders, reference);
+      const order = orders[index];
+      if (
+        !order ||
+        phoneKey(order.customer.phone) !== phoneKey(phone) ||
+        order.status !== "pending_payment" ||
+        order.paymentMethod === "cash" ||
+        order.paymentMethod === "card"
+      ) {
+        throw new StoreError("NOT_FOUND", "Cette commande ne peut pas être modifiée.");
+      }
+      const updated: Order = { ...order, status: "awaiting_confirmation" };
+      orders[index] = updated;
+      writeOrders(orders);
+      return updated;
+    },
+
+    async getSession(): Promise<AdminSession> {
+      return { email: "démonstration locale", isAdmin: true };
+    },
+
+    async signIn() {
+      return { email: "démonstration locale", isAdmin: true };
+    },
+
+    async signUp() {
+      return { needsConfirmation: false };
+    },
+
+    async signOut() {
+      // Rien à faire en démonstration locale.
+    },
+
+    async listOrders() {
+      return readOrders();
+    },
+
+    async setOrderStatus(reference: string, status: OrderStatus, note?: string) {
+      const orders = readOrders();
+      const index = findOrderIndex(orders, reference);
+      const order = orders[index];
+      if (!order) throw new StoreError("NOT_FOUND", "Commande introuvable.");
+      if (order.status === "cancelled" && status !== "cancelled") {
+        throw new StoreError("UNKNOWN", "Une commande annulée ne peut plus changer de statut.");
+      }
+      if (status === "cancelled" && order.status !== "cancelled") {
+        const snapshot = readSnapshot();
+        restock(snapshot, order);
+        writeSnapshot(snapshot);
+      }
+      const updated: Order = {
+        ...order,
+        status,
+        adminNote: note?.trim() ? note.trim() : order.adminNote,
+      };
+      orders[index] = updated;
+      writeOrders(orders);
+      return updated;
+    },
+
+    async saveProduct(draft: ProductDraft): Promise<Product> {
+      const snapshot = readSnapshot();
+      const slug = slugify(draft.slug || draft.name);
+      if (!slug) throw new StoreError("UNKNOWN", "Indiquez un nom de produit.");
+      const clash = snapshot.products.find((p) => p.slug === slug && p.id !== draft.id);
+      if (clash) throw new StoreError("UNKNOWN", "Un autre produit utilise déjà ce lien.");
+
+      if (draft.id) {
+        const index = snapshot.products.findIndex((p) => p.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+        const updated: Product = {
+          ...snapshot.products[index],
+          slug,
+          name: draft.name.trim(),
+          category: draft.category,
+          description: draft.description.trim(),
+          price: { ...draft.price },
+          active: draft.active,
+          imageUrl: draft.imageUrl || undefined,
+          tone: { ...draft.tone },
+          demo: draft.demo,
+        };
+        snapshot.products[index] = updated;
+        writeSnapshot(snapshot);
+        return updated;
+      }
+
+      const created: Product = {
+        id: `loc-${Math.floor(random() * 36 ** 6).toString(36)}`,
+        slug,
+        name: draft.name.trim(),
+        category: draft.category,
+        description: draft.description.trim(),
+        price: { ...draft.price },
+        stock: Math.max(0, Math.floor(draft.initialStock ?? 0)),
+        active: draft.active,
+        imageUrl: draft.imageUrl || undefined,
+        tone: { ...draft.tone },
+        demo: draft.demo,
+      };
+      snapshot.products.push(created);
+      writeSnapshot(snapshot);
+      return created;
+    },
+
+    async adjustStock(productId: string, delta: number, reason: StockReason) {
+      if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100000) {
+        throw new StoreError("UNKNOWN", "Quantité invalide.");
+      }
+      if (reason !== "restock" && reason !== "correction") {
+        throw new StoreError("UNKNOWN", "Motif invalide.");
+      }
+      const snapshot = readSnapshot();
+      const product = snapshot.products.find((p) => p.id === productId);
+      if (!product) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      if (product.stock + delta < 0) {
+        throw new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
+      }
+      product.stock += delta;
+      writeSnapshot(snapshot);
+      return product.stock;
+    },
+
+    async uploadImage(file: Blob) {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+      return `data:${file.type || "image/jpeg"};base64,${btoa(binary)}`;
+    },
+
+    async saveZone(zone: DeliveryZone) {
+      const snapshot = readSnapshot();
+      const index = snapshot.zones.findIndex((z) => z.id === zone.id);
+      if (index === -1) throw new StoreError("NOT_FOUND", "Zone introuvable.");
+      snapshot.zones[index] = { ...zone, communes: [...zone.communes], fee: { ...zone.fee } };
+      writeSnapshot(snapshot);
+      return snapshot.zones[index];
+    },
+
+    async saveSettings(settings: StoreSettings) {
+      const snapshot = readSnapshot();
+      snapshot.settings = { ...settings, mobileMoney: { ...settings.mobileMoney } };
+      writeSnapshot(snapshot);
+      return snapshot.settings;
+    },
+  };
+
+  return backend;
+}

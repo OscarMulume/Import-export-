@@ -21,6 +21,7 @@ import {
   type ResolvedCartLine,
 } from "./cart";
 import type { Money } from "./money";
+import { useStore } from "./store-context";
 
 const EMPTY_CART: CartLine[] = [];
 
@@ -115,7 +116,10 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const lines = useSyncExternalStore(subscribe, readCart, getServerSnapshot);
-  const ready = useSyncExternalStore(subscribe, getClientReady, getServerReady);
+  const clientReady = useSyncExternalStore(subscribe, getClientReady, getServerReady);
+  const { snapshot } = useStore();
+  const ready = clientReady && snapshot !== null;
+  const products = useMemo(() => snapshot?.products ?? [], [snapshot]);
 
   const add = useCallback((productId: string, quantity = 1) => {
     writeCart(addLine(readCart(), productId, quantity));
@@ -136,16 +140,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const value = useMemo<CartContextValue>(
     () => ({
       lines,
-      resolved: resolveCart(lines),
+      resolved: resolveCart(lines, products),
       ready,
       count: cartCount(lines),
-      totals: cartTotals(lines),
+      totals: cartTotals(lines, products),
       add,
       setQuantity,
       remove,
       clear,
     }),
-    [lines, ready, add, setQuantity, remove, clear],
+    [lines, products, ready, add, setQuantity, remove, clear],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

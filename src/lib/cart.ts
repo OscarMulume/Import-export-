@@ -1,4 +1,4 @@
-import { getProductById, type Product } from "./catalogue";
+import type { Product } from "./catalogue";
 import { addPrices, multiplyPrice, type Money } from "./money";
 
 export const CART_STORAGE_KEY = "ie.cart.v1";
@@ -58,10 +58,12 @@ export function cartCount(lines: CartLine[]): number {
   return lines.reduce((total, line) => total + line.quantity, 0);
 }
 
-export function resolveCart(lines: CartLine[]): ResolvedCartLine[] {
+/** Lignes du panier dont le produit existe et est en vente. */
+export function resolveCart(lines: CartLine[], products: Product[]): ResolvedCartLine[] {
+  const byId = new Map(products.map((product) => [product.id, product]));
   return lines.flatMap((line) => {
-    const product = getProductById(line.productId);
-    if (!product) return [];
+    const product = byId.get(line.productId);
+    if (!product || !product.active) return [];
     return [
       {
         product,
@@ -72,8 +74,17 @@ export function resolveCart(lines: CartLine[]): ResolvedCartLine[] {
   });
 }
 
-export function cartTotals(lines: CartLine[]): Money {
-  return addPrices(resolveCart(lines).map((line) => line.lineTotal));
+export function cartTotals(lines: CartLine[], products: Product[]): Money {
+  return addPrices(resolveCart(lines, products).map((line) => line.lineTotal));
+}
+
+/** Lignes dont la quantité dépasse le stock disponible. */
+export function stockIssues(
+  resolved: ResolvedCartLine[],
+): { productId: string; name: string; available: number }[] {
+  return resolved
+    .filter(({ product, quantity }) => quantity > product.stock)
+    .map(({ product }) => ({ productId: product.id, name: product.name, available: product.stock }));
 }
 
 export function parseCart(value: unknown): CartLine[] {
@@ -86,8 +97,8 @@ export function parseCart(value: unknown): CartLine[] {
     if (!item || typeof item !== "object") continue;
     const { productId, quantity } = item as Record<string, unknown>;
 
-    if (typeof productId !== "string" || seen.has(productId)) continue;
-    if (!getProductById(productId)) continue;
+    if (typeof productId !== "string" || !productId || productId.length > 64) continue;
+    if (seen.has(productId)) continue;
     if (typeof quantity !== "number" || !Number.isFinite(quantity)) continue;
 
     seen.add(productId);
