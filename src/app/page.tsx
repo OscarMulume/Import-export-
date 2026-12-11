@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ProductGrid } from "@/components/product-grid";
 import { categories, site } from "@/lib/site";
 
 const steps = [
@@ -8,25 +9,18 @@ const steps = [
       "Parcourez le catalogue par catégorie et ajoutez vos articles au panier. Chaque prix est affiché en USD et en FC.",
   },
   {
-    title: "Payez en un clic",
+    title: "Payez comme vous préférez",
     description:
-      "Sélectionnez votre moyen de paiement : mobile money (M-Pesa, Airtel Money, Orange Money, Afrimoney) ou carte.",
+      "Mobile money (M-Pesa, Airtel Money, Orange Money, Afrimoney) ou paiement à la livraison, selon les moyens activés par la boutique.",
   },
   {
     title: "Suivez votre commande",
     description:
-      "Une référence de commande vous est remise. Le suivi se fait avec cette référence, sans créer de compte.",
+      "Une référence vous est remise. Suivez la commande avec cette référence et votre téléphone, sans créer de compte. Livraison dans les 24 communes de Kinshasa.",
   },
 ];
 
-const paymentMethods = [
-  "M-Pesa",
-  "Airtel Money",
-  "Orange Money",
-  "Afrimoney",
-  "Flutterwave",
-  "Visa / Mastercard",
-];
+const paymentMethods = ["M-Pesa", "Airtel Money", "Orange Money", "Afrimoney", "Paiement à la livraison"];
 
 export default function Home() {
   return (
@@ -39,8 +33,8 @@ export default function Home() {
               Des produits choisis, des prix en dollars et en francs congolais.
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-muted md:text-lg">
-              {site.tagline}. Commandez en ligne, payez avec le mobile money de votre opérateur ou par
-              carte, puis suivez votre commande avec une simple référence.
+              {site.tagline}. Commandez en ligne, payez avec le mobile money de votre opérateur ou à la
+              livraison, puis suivez votre commande avec une simple référence.
             </p>
             <div className="flex flex-wrap gap-3">
               <Link href="/catalogue" className="btn btn-primary">
@@ -51,8 +45,8 @@ export default function Home() {
               </Link>
             </div>
             <p className="text-xs text-muted">
-              Paiement en ligne sécurisé. Aucune commande n’est marquée comme payée avant confirmation
-              réelle du paiement.
+              Aucune commande n’est marquée comme payée avant que la boutique ait confirmé la réception
+              du paiement.
             </p>
           </div>
 
@@ -91,16 +85,16 @@ export default function Home() {
         <div className="flex items-end justify-between gap-4">
           <div>
             <h2 id="categories-titre" className="text-2xl font-semibold tracking-tight md:text-3xl">
-              Trois univers
+              Nos rayons
             </h2>
-            <p className="mt-1 text-sm text-muted">Vêtements, accessoires et électronique.</p>
+            <p className="mt-1 text-sm text-muted">Vêtements, accessoires, électronique et autres articles.</p>
           </div>
           <Link href="/catalogue" className="text-sm font-medium text-accent hover:underline">
             Tout voir
           </Link>
         </div>
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {categories.map((category) => (
             <Link
               key={category.slug}
@@ -118,6 +112,15 @@ export default function Home() {
               </div>
             </Link>
           ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="nouveautes-titre" className="container-page py-10">
+        <h2 id="nouveautes-titre" className="text-2xl font-semibold tracking-tight md:text-3xl">
+          En ce moment
+        </h2>
+        <div className="mt-6">
+          <ProductGrid limit={6} />
         </div>
       </section>
 
@@ -139,12 +142,11 @@ export default function Home() {
           <div className="grid gap-6 md:grid-cols-[1fr_auto] md:items-center">
             <div>
               <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                Paiement mobile money et carte
+                Mobile money ou paiement à la livraison
               </h2>
               <p className="mt-1 max-w-2xl text-sm text-muted">
-                Les opérateurs disponibles en République démocratique du Congo. Le paiement par carte et
-                mobile money passe par Flutterwave lorsque les clés sont configurées ; sinon, un paiement
-                mobile money manuel est proposé avec confirmation.
+                Les opérateurs de mobile money présents en République démocratique du Congo. Vous envoyez
+                le montant au numéro indiqué, puis la boutique confirme la réception avant la préparation.
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 {paymentMethods.map((method) => (

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { answerBot, botWelcome, type BotReply } from "@/lib/bot";
+import { useStore } from "@/lib/store-context";
 
 type Message = {
   id: number;
@@ -11,6 +12,7 @@ type Message = {
 };
 
 export function StoreBot() {
+  const { products } = useStore();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([
@@ -32,7 +34,7 @@ export function StoreBot() {
   function send(value: string) {
     const trimmed = value.trim();
     if (!trimmed) return;
-    const reply = answerBot(trimmed);
+    const reply = answerBot(trimmed, products.length > 0 ? products : undefined);
     setMessages((previous) => [
       ...previous,
       { id: nextId.current++, role: "user", reply: { text: trimmed } },

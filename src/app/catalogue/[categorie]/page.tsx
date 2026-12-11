@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ProductCard } from "@/components/product-card";
-import { getProductsByCategory } from "@/lib/catalogue";
+import { ProductGrid } from "@/components/product-grid";
 import { categories } from "@/lib/site";
 
 export const dynamicParams = false;
@@ -31,8 +30,6 @@ export default async function CategoryPage({
 
   if (!category) notFound();
 
-  const list = getProductsByCategory(category.slug);
-
   return (
     <section className="container-page py-10">
       <nav aria-label="Fil d’Ariane" className="text-xs text-muted">
@@ -48,7 +45,6 @@ export default async function CategoryPage({
           <h1 className="text-3xl font-semibold tracking-tight">{category.label}</h1>
           <p className="mt-1 text-sm text-muted">{category.description}</p>
         </div>
-        <span className="badge bg-warning/10 text-warning">Données de démonstration</span>
       </div>
 
       <div className="mt-5 flex flex-wrap gap-2">
@@ -73,15 +69,7 @@ export default async function CategoryPage({
         ))}
       </div>
 
-      {list.length === 0 ? (
-        <p className="mt-6 text-sm text-muted">Aucun produit dans cette catégorie pour le moment.</p>
-      ) : (
-        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {list.map((product) => (
-            <ProductCard key={product.id} product={product} />
-          ))}
-        </div>
-      )}
+      <ProductGrid category={category.slug} />
     </section>
   );
 }

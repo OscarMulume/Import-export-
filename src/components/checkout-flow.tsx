@@ -1,23 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { FlutterwaveCardButton } from "@/components/flutterwave-card-button";
 import { PaymentLogo } from "@/components/payment-logo";
-import { clearAccount, loadAccount, saveAccount } from "@/lib/account-storage";
+import { stockIssues } from "@/lib/cart";
 import { useCart } from "@/lib/cart-context";
-import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
+import { rememberLastOrder } from "@/lib/last-order";
+import { addPrices, formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
-  buildOrder,
   orderStatusLabel,
+  orderStatusTone,
   validateCustomer,
   type CustomerErrors,
   type Order,
   type OrderCustomer,
   type OrderStatus,
 } from "@/lib/order";
-import { saveOrder, updateOrderStatus } from "@/lib/order-storage";
-import { resolvePaymentProvider } from "@/lib/payments/provider";
 import {
   getMobileMoneyNumber,
   getPaymentMethod,
@@ -25,9 +24,15 @@ import {
   type PaymentLogoId,
   type PaymentMethodId,
 } from "@/lib/payment";
+import { isFlutterwaveConfigured } from "@/lib/payments/provider";
+import { whatsappLink } from "@/lib/store/defaults";
+import { zoneForCommune } from "@/lib/store/kinshasa";
+import { useStore } from "@/lib/store-context";
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "city", "address", "email"];
+const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "commune", "address", "email", "notes"];
+
+const inputClassName =
+  "w-full rounded-xl border border-line bg-surface-solid px-3 py-2.5 text-sm outline-none transition-colors focus:border-accent";
 
 type TextFieldProps = {
   id: string;
@@ -57,8 +62,6 @@ function TextField({
   textarea = false,
 }: TextFieldProps) {
   const describedBy = error ? `${id}-erreur` : undefined;
-  const inputClassName =
-    "w-full rounded-xl border border-line bg-surface-solid px-3 py-2.5 text-sm outline-none transition-colors focus:border-accent";
 
   return (
     <div className="space-y-1">
@@ -78,6 +81,7 @@ function TextField({
           onChange={(event) => onChange(event.target.value)}
           className={inputClassName}
           rows={3}
+          maxLength={500}
           placeholder={placeholder}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
@@ -106,139 +110,133 @@ function TextField({
   );
 }
 
-function statusClass(status: OrderStatus): string {
-  switch (status) {
-    case "paid":
-      return "bg-success/15 text-success";
-    case "awaiting_confirmation":
-      return "bg-accent-soft text-accent";
-    case "cancelled":
-      return "bg-danger/10 text-danger";
-    default:
-      return "bg-warning/10 text-warning";
-  }
+function orderSummaryText(order: Order): string {
+  const lines = order.items.map((item) => `- ${item.name} × ${item.quantity}`).join("\n");
+  return [
+    `Bonjour, voici ma commande ${order.reference} :`,
+    lines,
+    `Livraison : ${order.customer.commune} (${order.zone.name})`,
+    `Total : ${formatDualPrice(order.totals)}`,
+    `Paiement : ${getPaymentMethod(order.paymentMethod)?.label ?? order.paymentMethod}`,
+  ].join("\n");
 }
 
 export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId[] }) {
   const { resolved, totals, count, ready, clear } = useCart();
+  const { zones, settings, mode, refresh, backend } = useStore();
 
   const [customer, setCustomer] = useState<OrderCustomer>({
     name: "",
     phone: "",
-    city: "",
+    commune: "",
     address: "",
     email: "",
     notes: "",
   });
   const [errors, setErrors] = useState<CustomerErrors>({});
+  const [method, setMethod] = useState<PaymentMethodId | null>(null);
+  const [methodError, setMethodError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [order, setOrder] = useState<Order | null>(null);
-  const [payError, setPayError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
-  const [accountInput, setAccountInput] = useState("");
-  const [accountEmail, setAccountEmail] = useState("");
-  const [accountError, setAccountError] = useState<string | null>(null);
-  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [declaring, setDeclaring] = useState(false);
 
-  const paymentRef = useRef<HTMLDivElement>(null);
+  const numbers = settings.mobileMoney;
+  const cardReady = isFlutterwaveConfigured();
+
+  const available = useMemo(
+    () =>
+      paymentMethods.filter((item) => {
+        if (item.kind === "cash_on_delivery") return settings.cashOnDelivery;
+        if (item.kind === "mobile_money") return Boolean(getMobileMoneyNumber(item.id, numbers));
+        return cardReady;
+      }),
+    [settings.cashOnDelivery, numbers, cardReady],
+  );
+
+  const zone = zoneForCommune(zones, customer.commune);
+  const grandTotal = zone ? addPrices([totals, zone.fee]) : totals;
+  const issues = stockIssues(resolved);
+  const activeZones = zones.filter((item) => item.active);
 
   function updateField(field: keyof OrderCustomer, value: string) {
     setCustomer((previous) => ({ ...previous, [field]: value }));
     setErrors((previous) => ({ ...previous, [field]: undefined }));
   }
 
-  function focusFirstError(fieldErrors: CustomerErrors) {
-    const first = FIELD_ORDER.find((field) => fieldErrors[field]);
-    if (first) document.getElementById(`champ-${first}`)?.focus();
-  }
-
-  function handleValidate(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    const validation = validateCustomer(customer);
-    setErrors(validation);
-
-    if (Object.keys(validation).length > 0) {
-      focusFirstError(validation);
-      return;
-    }
-
-    paymentRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    paymentRef.current?.focus();
-  }
-
-  function handleCreateAccount() {
-    const email = accountInput.trim();
-    if (!EMAIL_PATTERN.test(email)) {
-      setAccountError("Indiquez une adresse e-mail valide.");
-      return;
-    }
-    const account = saveAccount(email);
-    setAccountEmail(account.email);
-    setAccountInput("");
-    setAccountError(null);
-    setAccountNotice(`Compte local de démonstration actif pour ${account.email}.`);
-  }
-
-  function handleRemoveAccount() {
-    clearAccount();
-    setAccountEmail("");
-    setAccountNotice(null);
-  }
-
-  function handlePay(methodId: PaymentMethodId) {
     if (submitting) return;
 
     const validation = validateCustomer(customer);
+    if (customer.commune && !validation.commune && !zone) {
+      validation.commune = "Cette commune n’est pas desservie pour le moment.";
+    }
     setErrors(validation);
-    if (Object.keys(validation).length > 0) {
-      focusFirstError(validation);
+    const firstError = FIELD_ORDER.find((field) => validation[field]);
+    if (firstError) {
+      document.getElementById(`champ-${firstError}`)?.focus();
       return;
     }
-
-    if (methodId === "card" && !(customer.email ?? "").trim()) {
+    if (!method) {
+      setMethodError("Choisissez un moyen de paiement.");
+      document.getElementById("paiement")?.focus();
+      return;
+    }
+    if (method === "card" && !(customer.email ?? "").trim()) {
       setErrors({ email: "L’e-mail est requis pour le paiement par carte." });
       document.getElementById("champ-email")?.focus();
       return;
     }
+    if (issues.length > 0) {
+      setSubmitError("Certaines quantités dépassent le stock disponible. Modifiez le panier.");
+      return;
+    }
 
     setSubmitting(true);
-    setPayError(null);
-
+    setSubmitError(null);
     try {
-      const existing = loadAccount();
-      const newOrder = buildOrder({
+      const created = await backend().placeOrder({
         customer,
-        lines: resolved.map((line) => ({
-          productId: line.product.id,
-          quantity: line.quantity,
-        })),
-        paymentMethod: methodId,
-        accountEmail: accountEmail || existing?.email,
+        lines: resolved.map((line) => ({ productId: line.product.id, quantity: line.quantity })),
+        paymentMethod: method,
       });
-      saveOrder(newOrder);
-      setOrder(newOrder);
+      rememberLastOrder(created.reference, created.customer.phone);
+      setOrder(created);
       clear();
-    } catch {
-      setPayError(
-        "Impossible d’enregistrer la commande. Vérifiez votre panier puis réessayez.",
+      void refresh();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (cause) {
+      setSubmitError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : "La commande n’a pas pu être enregistrée. Réessayez.",
       );
+      void refresh();
     } finally {
       setSubmitting(false);
     }
   }
 
-  function handlePaymentResult(status: OrderStatus, message: string) {
-    if (!order) return;
-    const stored = updateOrderStatus(order.reference, status);
-    setOrder(stored ?? { ...order, status });
-    setPaymentMessage(message);
+  async function handleDeclarePayment() {
+    if (!order || declaring) return;
+    setDeclaring(true);
+    try {
+      const updated = await backend().declarePayment(order.reference, order.customer.phone);
+      setOrder(updated);
+      setPaymentMessage("Merci. La boutique vérifie votre paiement puis confirme la commande.");
+    } catch (cause) {
+      setPaymentMessage(cause instanceof Error ? cause.message : "Signalement impossible. Réessayez.");
+    } finally {
+      setDeclaring(false);
+    }
   }
 
-  function handleMarkPaid() {
-    handlePaymentResult(
-      "awaiting_confirmation",
-      "Paiement déclaré. La boutique doit encore le confirmer.",
-    );
+  function handleCardResult(status: OrderStatus, message: string) {
+    if (!order) return;
+    setOrder({ ...order, status });
+    setPaymentMessage(message);
   }
 
   if (!ready) {
@@ -246,111 +244,107 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   }
 
   if (order) {
-    const method = getPaymentMethod(order.paymentMethod);
-    const number = method ? getMobileMoneyNumber(method.id) : "";
-    const initiation = resolvePaymentProvider(order.paymentMethod).initiate(order);
+    const chosen = getPaymentMethod(order.paymentMethod);
+    const number = chosen ? getMobileMoneyNumber(chosen.id, numbers) : "";
+    const share = whatsappLink(settings.whatsappNumber, orderSummaryText(order));
 
     return (
-      <div className="card mt-6 max-w-2xl space-y-4 p-6">
-        <span className="badge bg-accent-soft text-accent">Commande enregistrée</span>
-        <h2 className="text-2xl font-semibold tracking-tight">
-          Merci, {order.customer.name}.
-        </h2>
+      <div className="card mt-6 max-w-2xl space-y-4 p-6" role="status">
+        <span className="badge bg-success/15 text-success">Commande enregistrée</span>
+        <h2 className="text-2xl font-semibold tracking-tight">Merci, {order.customer.name}.</h2>
         <p className="text-sm text-muted">
-          Référence : <strong className="text-foreground">{order.reference}</strong>
+          Référence : <strong className="font-mono text-foreground">{order.reference}</strong>. Gardez-la :
+          elle sert au suivi, avec votre numéro de téléphone.
         </p>
 
         <div className="flex flex-wrap gap-2">
-          <span className={`badge ${statusClass(order.status)}`}>
-            {orderStatusLabel(order.status)}
-          </span>
-          <span className="badge border border-line bg-surface-solid">
-            {method?.label ?? order.paymentMethod}
-          </span>
+          <span className={`badge ${orderStatusTone(order.status)}`}>{orderStatusLabel(order.status)}</span>
+          <span className="badge border border-line bg-surface-solid">{chosen?.label ?? order.paymentMethod}</span>
+          {order.demo ? <span className="badge bg-warning/10 text-warning">Démonstration</span> : null}
         </div>
 
-        <div className="card p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Total</p>
-          <p className="mt-1 text-xl font-semibold">{formatDualPrice(order.totals)}</p>
-          <p className="text-xs text-muted">
-            {order.items.length} ligne{order.items.length > 1 ? "s" : ""} · commande de démonstration
-          </p>
+        <div className="card space-y-1 p-4 text-sm">
+          <div className="flex justify-between gap-2">
+            <span className="text-muted">Articles</span>
+            <span>{formatDualPrice(order.subtotal)}</span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-muted">
+              Livraison · {order.customer.commune} ({order.zone.name})
+            </span>
+            <span>{formatDualPrice(order.delivery)}</span>
+          </div>
+          <div className="flex justify-between gap-2 border-t border-line pt-2 text-base font-semibold">
+            <span>Total</span>
+            <span>{formatDualPrice(order.totals)}</span>
+          </div>
         </div>
 
-        {method?.kind === "mobile_money" ? (
-          number ? (
-            <div className="space-y-2 rounded-2xl bg-surface-alt p-4 text-sm">
-              <p className="font-semibold">Paiement {method.label}</p>
-              <p>
-                Envoyez <strong>{formatCdf(order.totals.cdf)}</strong> au{" "}
-                <strong>{number}</strong>
-                {method.operator ? ` (${method.operator})` : ""}.
-              </p>
-              <p className="text-xs text-muted">
-                Indiquez la référence {order.reference} dans le message si possible.
-              </p>
-              {order.status === "pending_payment" ? (
-                <button type="button" className="btn btn-primary" onClick={handleMarkPaid}>
-                  J’ai effectué le paiement
-                </button>
-              ) : (
-                <p className="text-xs text-muted">
-                  Paiement déclaré. La boutique doit encore le confirmer.
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="rounded-2xl bg-warning/10 p-4 text-sm">
-              <p className="font-semibold text-warning">
-                Numéro {method.label} non configuré
-              </p>
-              <p className="mt-1 text-muted">
-                Le numéro de réception n’est pas encore renseigné. Contactez la boutique pour
-                finaliser le paiement.
-              </p>
-            </div>
-          )
-        ) : initiation.kind === "checkout" ? (
+        {chosen?.kind === "mobile_money" ? (
           <div className="space-y-2 rounded-2xl bg-surface-alt p-4 text-sm">
-            <p className="font-semibold">Paiement par carte via Flutterwave</p>
-            {order.status === "paid" ? (
-              <p className="text-success">Paiement confirmé par le serveur.</p>
-            ) : (
-              <FlutterwaveCardButton order={order} onResult={handlePaymentResult} />
-            )}
-          </div>
-        ) : (
-          <div className="rounded-2xl bg-surface-alt p-4 text-sm">
-            <p className="font-semibold">Paiement par carte</p>
-            <p className="mt-1 text-muted">
-              {initiation.kind === "unconfigured"
-                ? initiation.message
-                : "Le paiement par carte n’est pas disponible pour le moment."}
+            <p className="font-semibold">Paiement {chosen.label}</p>
+            <p>
+              Envoyez <strong>{formatCdf(order.totals.cdf)}</strong> (ou{" "}
+              <strong>{formatUsd(order.totals.usd)}</strong>) au <strong>{number}</strong>
+              {chosen.operator ? ` (${chosen.operator})` : ""}.
             </p>
+            <p className="text-xs text-muted">
+              Indiquez la référence {order.reference} dans le message du transfert si possible.
+            </p>
+            {order.status === "pending_payment" ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleDeclarePayment()}
+                disabled={declaring}
+              >
+                {declaring ? "Envoi…" : "J’ai effectué le paiement"}
+              </button>
+            ) : null}
           </div>
-        )}
-
-        {paymentMessage ? (
-          <p className="text-xs text-muted" role="status">
-            {paymentMessage}
-          </p>
         ) : null}
 
+        {chosen?.kind === "cash_on_delivery" ? (
+          <div className="space-y-1 rounded-2xl bg-surface-alt p-4 text-sm">
+            <p className="font-semibold">Paiement à la livraison</p>
+            <p>
+              Préparez <strong>{formatCdf(order.totals.cdf)}</strong> ou{" "}
+              <strong>{formatUsd(order.totals.usd)}</strong> pour le livreur. La boutique vous contacte
+              au {order.customer.phone} pour fixer l’heure de livraison.
+            </p>
+          </div>
+        ) : null}
+
+        {chosen?.kind === "card" ? (
+          <div className="space-y-2 rounded-2xl bg-surface-alt p-4 text-sm">
+            <p className="font-semibold">Paiement par carte</p>
+            {order.status === "paid" ? (
+              <p className="text-success">Paiement confirmé.</p>
+            ) : (
+              <FlutterwaveCardButton order={order} onResult={handleCardResult} />
+            )}
+          </div>
+        ) : null}
+
+        {paymentMessage ? <p className="text-sm text-muted">{paymentMessage}</p> : null}
+
         <div className="flex flex-wrap gap-2">
-          <Link
-            href={`/suivi?ref=${encodeURIComponent(order.reference)}`}
-            className="btn btn-primary"
-          >
+          <Link href={`/suivi?ref=${encodeURIComponent(order.reference)}`} className="btn btn-primary">
             Suivre ma commande
           </Link>
-          <button type="button" className="btn btn-ghost" onClick={() => setOrder(null)}>
-            Nouvelle commande
-          </button>
+          {share ? (
+            <a href={share} className="btn btn-ghost" rel="noopener noreferrer">
+              Envoyer sur WhatsApp
+            </a>
+          ) : null}
+          <Link href="/catalogue" className="btn btn-ghost">
+            Continuer mes achats
+          </Link>
         </div>
 
         <p className="text-xs text-muted">
-          Le statut « payée » n’apparaît qu’après confirmation réelle du paiement. Cette commande est
-          une démonstration stockée dans ce navigateur.
+          Le statut « payée » n’apparaît qu’après vérification du paiement par la boutique.
+          {mode === "local" ? " Démonstration : cette commande reste dans ce navigateur." : ""}
         </p>
       </div>
     );
@@ -360,9 +354,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     return (
       <div className="card mt-6 max-w-xl p-6">
         <p className="font-semibold">Votre panier est vide.</p>
-        <p className="mt-1 text-sm text-muted">
-          Ajoutez des articles au panier avant de passer commande.
-        </p>
+        <p className="mt-1 text-sm text-muted">Ajoutez des articles au panier avant de passer commande.</p>
         <Link href="/catalogue" className="btn btn-primary mt-4">
           Voir le catalogue
         </Link>
@@ -371,16 +363,14 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   }
 
   return (
-    <div className="mt-6 grid gap-6 lg:grid-cols-[1.6fr_1fr]">
+    <form onSubmit={handleSubmit} noValidate className="mt-6 grid gap-6 lg:grid-cols-[1.6fr_1fr]">
       <div className="space-y-6">
-        <form onSubmit={handleValidate} noValidate className="card space-y-4 p-5">
+        <fieldset className="card space-y-4 p-5">
+          <legend className="sr-only">Vos coordonnées</legend>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold">Vos coordonnées</h2>
-            <span className="badge bg-accent-soft text-accent">Commande invité</span>
+            <span className="badge bg-accent-soft text-accent">Sans compte</span>
           </div>
-          <p className="text-sm text-muted">
-            Aucun compte n’est requis. Le compte est optionnel, plus bas.
-          </p>
 
           <TextField
             id="champ-name"
@@ -393,7 +383,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
           />
           <TextField
             id="champ-phone"
-            label="Téléphone"
+            label="Téléphone (appel ou WhatsApp)"
             value={customer.phone}
             onChange={(value) => updateField("phone", value)}
             error={errors.phone}
@@ -403,135 +393,132 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             placeholder="+243 …"
             required
           />
-          <div className="grid gap-4 sm:grid-cols-2">
-            <TextField
-              id="champ-city"
-              label="Ville"
-              value={customer.city}
-              onChange={(value) => updateField("city", value)}
-              error={errors.city}
-              autoComplete="address-level2"
+
+          <div className="space-y-1">
+            <label htmlFor="champ-commune" className="text-sm font-medium">
+              Commune de livraison (Kinshasa)
+              <span aria-hidden="true" className="text-danger">
+                {" "}
+                *
+              </span>
+            </label>
+            <select
+              id="champ-commune"
+              value={customer.commune}
+              onChange={(event) => updateField("commune", event.target.value)}
+              className={inputClassName}
+              aria-invalid={errors.commune ? true : undefined}
+              aria-describedby={errors.commune ? "champ-commune-erreur" : "champ-commune-aide"}
               required
-            />
-            <TextField
-              id="champ-email"
-              label="E-mail (optionnel)"
-              value={customer.email ?? ""}
-              onChange={(value) => updateField("email", value)}
-              error={errors.email}
-              type="email"
-              inputMode="email"
-              autoComplete="email"
-            />
+            >
+              <option value="">Choisir…</option>
+              {activeZones.map((item) => (
+                <optgroup key={item.id} label={`${item.name} · ${formatDualPrice(item.fee)}`}>
+                  {[...item.communes]
+                    .sort((a, b) => a.localeCompare(b, "fr"))
+                    .map((commune) => (
+                      <option key={commune} value={commune}>
+                        {commune}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </select>
+            {errors.commune ? (
+              <p id="champ-commune-erreur" className="text-xs text-danger">
+                {errors.commune}
+              </p>
+            ) : (
+              <p id="champ-commune-aide" className="text-xs text-muted">
+                {zone
+                  ? `Livraison ${zone.name} : ${formatDualPrice(zone.fee)}${zone.eta ? `, délai indicatif ${zone.eta}` : ""}${zone.demo ? " (tarif à confirmer)" : ""}.`
+                  : "Les frais de livraison dépendent de la commune."}
+              </p>
+            )}
           </div>
+
           <TextField
             id="champ-address"
-            label="Adresse de livraison"
+            label="Adresse (avenue, numéro, quartier, repère)"
             value={customer.address}
             onChange={(value) => updateField("address", value)}
             error={errors.address}
             autoComplete="street-address"
+            placeholder="Ex. : avenue …, n° …, près de …"
             required
+          />
+          <TextField
+            id="champ-email"
+            label="E-mail (optionnel)"
+            value={customer.email ?? ""}
+            onChange={(value) => updateField("email", value)}
+            error={errors.email}
+            type="email"
+            inputMode="email"
+            autoComplete="email"
           />
           <TextField
             id="champ-notes"
             label="Note pour la boutique (optionnel)"
             value={customer.notes ?? ""}
             onChange={(value) => updateField("notes", value)}
+            error={errors.notes}
             textarea
-            placeholder="Précisions sur la taille, la livraison…"
+            placeholder="Taille, couleur, heure de livraison…"
           />
+        </fieldset>
 
-          <details className="rounded-2xl border border-line p-4">
-            <summary className="cursor-pointer text-sm font-semibold">Compte (optionnel)</summary>
-            <div className="mt-3 space-y-2">
-              {accountNotice ? <p className="text-xs text-success">{accountNotice}</p> : null}
-              {accountEmail ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm">{accountEmail}</span>
-                  <button
-                    type="button"
-                    className="text-xs font-medium text-danger hover:underline"
-                    onClick={handleRemoveAccount}
-                  >
-                    Retirer
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <label htmlFor="champ-compte-email" className="text-xs font-medium">
-                    E-mail du compte
-                  </label>
-                  <input
-                    id="champ-compte-email"
-                    type="email"
-                    value={accountInput}
-                    onChange={(event) => {
-                      setAccountInput(event.target.value);
-                      setAccountError(null);
-                    }}
-                    className="w-full rounded-xl border border-line bg-surface-solid px-3 py-2.5 text-sm outline-none focus:border-accent"
-                    autoComplete="email"
-                  />
-                  {accountError ? <p className="text-xs text-danger">{accountError}</p> : null}
-                  <button type="button" className="btn btn-ghost" onClick={handleCreateAccount}>
-                    Créer mon compte (démo)
-                  </button>
-                </div>
-              )}
-              <p className="text-xs text-muted">
-                Compte local de démonstration : aucune donnée n’est envoyée. En production, la
-                connexion passera par Supabase.
-              </p>
-            </div>
-          </details>
-
-          <button type="submit" className="btn btn-primary w-full">
-            Vérifier mes informations
-          </button>
-        </form>
-
-        <div
-          ref={paymentRef}
-          tabIndex={-1}
-          className="card space-y-4 p-5 focus:outline-none"
-        >
+        <fieldset id="paiement" tabIndex={-1} className="card space-y-4 p-5 focus:outline-none">
+          <legend className="sr-only">Moyen de paiement</legend>
           <h2 className="text-lg font-semibold">Paiement</h2>
-          <p className="text-sm text-muted">
-            Choisissez un moyen de paiement : la commande est enregistrée en un clic.
-          </p>
-          {payError ? <p className="text-sm text-danger">{payError}</p> : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            {paymentMethods.map((method) => (
-              <button
-                key={method.id}
-                type="button"
-                onClick={() => handlePay(method.id)}
-                disabled={submitting}
-                className="card card-hover flex flex-col items-start gap-2 p-4 text-left disabled:opacity-60"
-                aria-label={`Payer avec ${method.label}`}
-              >
-                <span className="flex flex-wrap items-center gap-2">
-                  {method.logoIds.map((logoId) => (
-                    <PaymentLogo
-                      key={logoId}
-                      id={logoId}
-                      available={availableLogos.includes(logoId)}
-                    />
-                  ))}
-                </span>
-                <span className="font-semibold">{method.label}</span>
-                <span className="text-xs text-muted">{method.description}</span>
-              </button>
-            ))}
-          </div>
+          {available.length === 0 ? (
+            <p className="text-sm text-muted">
+              Aucun moyen de paiement n’est encore ouvert. Contactez la boutique pour commander.
+            </p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {available.map((item) => (
+                <label
+                  key={item.id}
+                  className={`card card-hover flex cursor-pointer flex-col items-start gap-2 p-4 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent ${
+                    method === item.id ? "border-accent ring-2 ring-accent/40" : ""
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="moyen-paiement"
+                    value={item.id}
+                    checked={method === item.id}
+                    onChange={() => {
+                      setMethod(item.id);
+                      setMethodError(null);
+                    }}
+                    className="sr-only"
+                  />
+                  {item.logoIds.length > 0 ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      {item.logoIds.map((logoId) => (
+                        <PaymentLogo key={logoId} id={logoId} available={availableLogos.includes(logoId)} />
+                      ))}
+                    </span>
+                  ) : null}
+                  <span className="font-semibold">{item.label}</span>
+                  <span className="text-xs text-muted">{item.description}</span>
+                </label>
+              ))}
+            </div>
+          )}
 
-          <p className="text-xs text-muted">
-            Aucun paiement n’est marqué « payé » sans confirmation réelle (vérification serveur ou
-            confirmation manuelle).
-          </p>
-        </div>
+          {!cardReady ? (
+            <p className="text-xs text-muted">Le paiement par carte bancaire n’est pas encore ouvert.</p>
+          ) : null}
+          {methodError ? (
+            <p className="text-sm text-danger" role="alert">
+              {methodError}
+            </p>
+          ) : null}
+        </fieldset>
       </div>
 
       <aside className="card h-fit space-y-3 p-5 lg:sticky lg:top-24">
@@ -541,32 +528,53 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <li key={product.id} className="flex items-start justify-between gap-2">
               <span className="text-muted">
                 {product.name} × {quantity}
+                {quantity > product.stock ? (
+                  <span className="block text-xs text-danger">Stock disponible : {product.stock}</span>
+                ) : null}
               </span>
               <span className="text-right font-medium">{formatDualPrice(lineTotal)}</span>
             </li>
           ))}
         </ul>
         <div className="space-y-1 border-t border-line pt-3 text-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-muted">Articles</span>
-            <span className="font-medium">{count}</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted">Articles ({count})</span>
+            <span className="font-medium">{formatDualPrice(totals)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted">Livraison</span>
+            <span className="font-medium">{zone ? formatDualPrice(zone.fee) : "selon la commune"}</span>
+          </div>
+          <div className="flex items-center justify-between border-t border-line pt-2">
+            <span className="font-semibold">Total USD</span>
+            <span className="font-semibold">{formatUsd(grandTotal.usd)}</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-muted">Total USD</span>
-            <span className="font-semibold">{formatUsd(totals.usd)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-muted">Total CDF</span>
-            <span className="font-semibold">{formatCdf(totals.cdf)}</span>
+            <span className="font-semibold">Total CDF</span>
+            <span className="font-semibold">{formatCdf(grandTotal.cdf)}</span>
           </div>
         </div>
+
+        {submitError ? (
+          <p className="text-sm text-danger" role="alert">
+            {submitError}
+          </p>
+        ) : null}
+
+        <button
+          type="submit"
+          className="btn btn-primary w-full"
+          disabled={submitting || available.length === 0 || issues.length > 0}
+        >
+          {submitting ? "Enregistrement…" : "Valider la commande"}
+        </button>
         <p className="text-xs text-muted">
-          Les produits et prix sont des données de démonstration, à confirmer avant l’ouverture.
+          Rien n’est débité en validant : vous payez ensuite par le moyen choisi.
         </p>
         <Link href="/panier" className="btn btn-ghost w-full">
           Modifier le panier
         </Link>
       </aside>
-    </div>
+    </form>
   );
 }
