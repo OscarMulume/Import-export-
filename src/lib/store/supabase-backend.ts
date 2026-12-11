@@ -2,6 +2,13 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Product } from "../catalogue";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
+import {
+  isPurchaseStatus,
+  validatePurchase,
+  type Purchase,
+  type PurchaseDraft,
+  type PurchaseStatus,
+} from "../purchases";
 import { isCategorySlug } from "../site";
 import { defaultSettings } from "./defaults";
 import {
@@ -154,6 +161,57 @@ export function mapOrderRow(row: Row): Order {
   };
 }
 
+export function mapPurchaseJson(value: unknown): Purchase {
+  const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const lines = Array.isArray(v.lines) ? v.lines : [];
+  const status = str(v.status);
+  return {
+    reference: str(v.reference),
+    supplier: str(v.supplier),
+    orderedOn: str(v.orderedOn).slice(0, 10),
+    status: isPurchaseStatus(status) ? status : "draft",
+    shippingUsd: num(v.shippingUsd),
+    customsUsd: num(v.customsUsd),
+    otherUsd: num(v.otherUsd),
+    notes: str(v.notes),
+    createdAt: str(v.createdAt),
+    receivedAt: v.receivedAt ? str(v.receivedAt) : null,
+    lines: lines.map((raw) => {
+      const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      return {
+        productId: l.productId ? str(l.productId) : null,
+        label: str(l.label),
+        quantity: num(l.quantity),
+        unitCostUsd: num(l.unitCostUsd),
+      };
+    }),
+  };
+}
+
+export function mapPurchaseRow(row: Record<string, unknown>): Purchase {
+  const items = Array.isArray(row.ie_purchase_items) ? (row.ie_purchase_items as Record<string, unknown>[]) : [];
+  return mapPurchaseJson({
+    reference: row.reference,
+    supplier: row.supplier,
+    orderedOn: row.ordered_on,
+    status: row.status,
+    shippingUsd: row.shipping_usd,
+    customsUsd: row.customs_usd,
+    otherUsd: row.other_usd,
+    notes: row.notes,
+    createdAt: row.created_at,
+    receivedAt: row.received_at,
+    lines: [...items]
+      .sort((a, b) => num(a.id) - num(b.id))
+      .map((i) => ({
+        productId: i.product_id,
+        label: i.label,
+        quantity: i.quantity,
+        unitCostUsd: i.unit_cost_usd,
+      })),
+  });
+}
+
 /** Traduit les erreurs de la base en messages clairs pour le client. */
 export function toStoreError(error: unknown): StoreError {
   if (error instanceof StoreError) return error;
@@ -179,6 +237,12 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
   if (message.includes("ORDER_NOT_UPDATABLE") || message.includes("ORDER_NOT_FOUND"))
     return new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
+  if (message.includes("PURCHASE_LOCKED"))
+    return new StoreError("UNKNOWN", "Cet achat est arrivé ou annulé : il ne peut plus être modifié.");
+  if (message.includes("INVALID_TRANSITION"))
+    return new StoreError("UNKNOWN", "Un achat ne peut pas revenir à une étape précédente.");
+  if (message.includes("EMPTY_PURCHASE")) return new StoreError("UNKNOWN", "Ajoutez au moins un article.");
+  if (message.includes("PURCHASE_NOT_FOUND")) return new StoreError("NOT_FOUND", "Achat introuvable.");
   if (message.includes("FORBIDDEN") || /permission denied|row-level security/i.test(message))
     return new StoreError("FORBIDDEN", "Accès réservé à l’administrateur de la boutique.");
   if (/Failed to fetch|NetworkError|network/i.test(message))
@@ -379,6 +443,39 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
         .single();
       if (error) throw toStoreError(error);
       return mapSettingsRow(data);
+    },
+
+    async listPurchases() {
+      const { data, error } = await client
+        .from("ie_purchases")
+        .select("*, ie_purchase_items(*)")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map((row) => mapPurchaseRow(row as Record<string, unknown>));
+    },
+
+    async savePurchase(draft: PurchaseDraft) {
+      const errors = validatePurchase(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      return mapPurchaseJson(
+        await rpc<unknown>("ie_save_purchase", {
+          p: {
+            reference: draft.reference,
+            supplier: draft.supplier.trim(),
+            orderedOn: draft.orderedOn,
+            shippingUsd: draft.shippingUsd,
+            customsUsd: draft.customsUsd,
+            otherUsd: draft.otherUsd,
+            notes: draft.notes.trim(),
+            lines: draft.lines.map((l) => ({ ...l, label: l.label.trim() })),
+          },
+        }),
+      );
+    },
+
+    async setPurchaseStatus(reference: string, status: PurchaseStatus) {
+      return mapPurchaseJson(await rpc<unknown>("ie_set_purchase_status", { p_reference: reference, p_status: status }));
     },
   };
 

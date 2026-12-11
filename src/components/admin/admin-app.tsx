@@ -4,15 +4,19 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AdminSession } from "@/lib/store/types";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback, Field } from "./fields";
+import { DashboardPanel } from "./dashboard-panel";
 import { OrdersPanel } from "./orders-panel";
 import { ProductsPanel } from "./products-panel";
+import { PurchasesPanel } from "./purchases-panel";
 import { SettingsPanel, ZonesPanel } from "./settings-panels";
 
-type Tab = "commandes" | "produits" | "livraison" | "reglages";
+type Tab = "resume" | "commandes" | "produits" | "achats" | "livraison" | "reglages";
 
 const TABS: { id: Tab; label: string }[] = [
+  { id: "resume", label: "Résumé" },
   { id: "commandes", label: "Commandes" },
   { id: "produits", label: "Produits et stock" },
+  { id: "achats", label: "Achats en Chine" },
   { id: "livraison", label: "Livraison" },
   { id: "reglages", label: "Réglages" },
 ];
@@ -103,7 +107,7 @@ function LoginForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void
 export function AdminApp() {
   const { backend, mode } = useStore();
   const [session, setSession] = useState<AdminSession | null | undefined>(undefined);
-  const [tab, setTab] = useState<Tab>("commandes");
+  const [tab, setTab] = useState<Tab>("resume");
   const [error, setError] = useState<string | null>(null);
 
   const loadSession = useCallback(async () => {
@@ -189,8 +193,10 @@ export function AdminApp() {
       </div>
 
       <div role="tabpanel" id={`panneau-${tab}`} aria-labelledby={`onglet-${tab}`}>
+        {tab === "resume" ? <DashboardPanel onOpen={setTab} /> : null}
         {tab === "commandes" ? <OrdersPanel /> : null}
         {tab === "produits" ? <ProductsPanel /> : null}
+        {tab === "achats" ? <PurchasesPanel /> : null}
         {tab === "livraison" ? <ZonesPanel /> : null}
         {tab === "reglages" ? <SettingsPanel /> : null}
       </div>

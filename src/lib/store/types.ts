@@ -3,6 +3,7 @@ import type { CartLine } from "../cart";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
 import type { PaymentMethodId } from "../payment";
+import type { Purchase, PurchaseDraft, PurchaseStatus } from "../purchases";
 
 export type DeliveryZone = {
   id: string;
@@ -108,4 +109,8 @@ export interface StoreBackend {
   uploadImage(file: Blob, slug: string): Promise<string>;
   saveZone(zone: DeliveryZone): Promise<DeliveryZone>;
   saveSettings(settings: StoreSettings): Promise<StoreSettings>;
+
+  listPurchases(): Promise<Purchase[]>;
+  savePurchase(draft: PurchaseDraft): Promise<Purchase>;
+  setPurchaseStatus(reference: string, status: PurchaseStatus): Promise<Purchase>;
 }

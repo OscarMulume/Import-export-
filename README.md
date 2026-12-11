@@ -69,8 +69,12 @@ Le schéma de la boutique est dans `supabase/migrations/` (tables préfixées `i
   Les totaux et le stock sont calculés **côté base** ; le navigateur ne peut ni écrire le stock ni lire
   les commandes des autres.
 - `20261211000100_boutique_photos.sql` : stockage public `ie-produits` pour les photos (1 Mo max).
+- `20261211000200_achats.sql` : achats auprès du fournisseur (brouillon → commandé → payé → en transit →
+  arrivé). À l'arrivée, les quantités entrent en stock une seule fois, avec un mouvement tracé. Prix
+  d'achat et marges visibles uniquement par l'administrateur.
 
-Ces migrations sont testées dans Vitest avec PGlite (`src/lib/store/boutique-sql.test.ts`).
+Ces migrations sont testées dans Vitest avec PGlite (`src/lib/store/boutique-sql.test.ts`). Les écrans
+d'administration et de commande sont testés avec jsdom et Testing Library.
 
 Administration : page **`/admin`** (non indexée, absente du menu). Le gérant crée son compte avec son
 e-mail, puis son adresse est autorisée une fois dans la base :
@@ -79,7 +83,9 @@ e-mail, puis son adresse est autorisée une fois dans la base :
 insert into public.ie_admins (email) values ('adresse-du-gerant@exemple');
 ```
 
-Onglets : Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
+Onglets : Résumé (paiements à confirmer, commandes à préparer, ventes encaissées, stock bas, argent
+engagé chez le fournisseur), Achats en Chine (coût de revient avec transport, douane et autres frais
+répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
 Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
 mobile money, WhatsApp, paiement à la livraison, mode démonstration).
 

@@ -585,10 +585,17 @@ grant select on public.ie_admins, public.ie_orders, public.ie_order_items, publi
 revoke execute on function public.ie_is_admin(), public.ie_order_json(uuid),
   public.ie_place_order(jsonb, jsonb, text), public.ie_track_order(text, text),
   public.ie_declare_payment(text, text), public.ie_set_order_status(text, text, text),
-  public.ie_adjust_stock(uuid, integer, text, text) from public;
+  public.ie_adjust_stock(uuid, integer, text, text) from public, anon, authenticated;
+-- Supabase donne par défaut EXECUTE à anon/authenticated sur toute nouvelle fonction :
+-- on le retire aussi des fonctions internes.
+revoke execute on function public.ie_phone_key(text), public.ie_touch_updated_at()
+  from public, anon, authenticated;
 grant execute on function public.ie_place_order(jsonb, jsonb, text), public.ie_track_order(text, text),
   public.ie_declare_payment(text, text) to anon, authenticated;
-grant execute on function public.ie_is_admin(), public.ie_set_order_status(text, text, text),
+-- ie_is_admin est appelée par les règles RLS de lecture du catalogue : le visiteur
+-- (anon) doit pouvoir l'exécuter ; elle répond simplement « faux » pour lui.
+grant execute on function public.ie_is_admin() to anon, authenticated;
+grant execute on function public.ie_set_order_status(text, text, text),
   public.ie_adjust_stock(uuid, integer, text, text) to authenticated;
 
 -- -----------------------------------------------------------------------------

@@ -14,6 +14,11 @@ const MIGRATION = readFileSync(
   "utf8",
 );
 
+const ACHATS = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261211000200_achats.sql"),
+  "utf8",
+);
+
 const SUPABASE_STUBS = `
 create schema if not exists auth;
 create or replace function auth.jwt() returns jsonb language sql stable as $$
@@ -24,6 +29,9 @@ create role authenticated nologin;
 grant usage on schema public to anon, authenticated;
 grant usage on schema auth to anon, authenticated;
 grant execute on function auth.jwt() to anon, authenticated;
+-- Comme Supabase : droits par défaut accordés directement à anon/authenticated.
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
 `;
 
 let db: PGlite;
@@ -86,6 +94,7 @@ beforeAll(async () => {
   db = await PGlite.create();
   await db.exec(SUPABASE_STUBS);
   await db.exec(MIGRATION);
+  await db.exec(ACHATS);
   await db.exec("insert into public.ie_admins (email) values ('patron@example.com')");
   baseline = "ok";
 }, 60_000);
@@ -98,6 +107,7 @@ beforeEach(async () => {
   // Chaque test repart d'un état connu.
   await db.exec(`
     delete from public.ie_orders;
+    delete from public.ie_purchases;
     delete from public.ie_stock_movements;
     update public.ie_products set stock = 10, active = true;
     update public.ie_settings set cash_on_delivery = true;
@@ -118,6 +128,16 @@ describe("migration boutique (PostgreSQL)", () => {
     );
     expect(res.rows).toHaveLength(24);
     expect(res.rows.every((r) => r.n === 1)).toBe(true);
+  });
+
+  it("laisse un visiteur lire le catalogue, les zones et les réglages publics", async () => {
+    const counts = await as("anon", async () => {
+      const products = await db.query<{ n: number }>("select count(*)::int as n from public.ie_products");
+      const zones = await db.query<{ n: number }>("select count(*)::int as n from public.ie_delivery_zones");
+      const settings = await db.query<{ n: number }>("select count(*)::int as n from public.ie_settings");
+      return [products.rows[0].n, zones.rows[0].n, settings.rows[0].n];
+    });
+    expect(counts).toEqual([9, 4, 1]);
   });
 
   it("calcule les totaux côté serveur et décrémente le stock", async () => {
@@ -257,5 +277,99 @@ describe("migration boutique (PostgreSQL)", () => {
       await placeOrder([{ productId: tshirt, quantity: 1 }]);
     }
     await expect(placeOrder([{ productId: tshirt, quantity: 1 }])).rejects.toThrow(/TOO_MANY_ORDERS/);
+  });
+});
+
+describe("achats fournisseur (PostgreSQL)", () => {
+  async function savePurchase(payload: Record<string, unknown>) {
+    const res = await as("admin", () =>
+      db.query<{ p: { reference: string; status: string; lines: unknown[] } }>(
+        "select public.ie_save_purchase($1::jsonb) as p",
+        [JSON.stringify(payload)],
+      ),
+    );
+    return res.rows[0].p;
+  }
+
+  async function setStatus(reference: string, status: string) {
+    const res = await as("admin", () =>
+      db.query<{ p: { status: string } }>("select public.ie_set_purchase_status($1, $2) as p", [reference, status]),
+    );
+    return res.rows[0].p;
+  }
+
+  async function draft() {
+    const ecouteurs = await productId("ecouteurs-sans-fil");
+    return savePurchase({
+      supplier: "Fournisseur Guangzhou",
+      orderedOn: "2026-12-11",
+      shippingUsd: 30,
+      customsUsd: 20,
+      otherUsd: 0,
+      notes: "",
+      lines: [
+        { productId: ecouteurs, label: "Écouteurs", quantity: 40, unitCostUsd: 5 },
+        { productId: null, label: "Échantillon montre", quantity: 2, unitCostUsd: 0 },
+      ],
+    });
+  }
+
+  it("s'applique deux fois sans erreur", async () => {
+    await db.exec(ACHATS);
+  });
+
+  it("l'admin crée un achat ; personne d'autre ne le voit ni ne l'écrit", async () => {
+    const purchase = await draft();
+    expect(purchase.reference).toMatch(/^ACH-\d{8}-[0-9A-F]{4}$/);
+    expect(purchase.status).toBe("draft");
+    expect(purchase.lines).toHaveLength(2);
+
+    const stranger = await as("stranger", () => db.query("select reference from public.ie_purchases"));
+    expect(stranger.rows).toHaveLength(0);
+    await expect(
+      as("stranger", () => db.query("select public.ie_save_purchase('{}'::jsonb)")),
+    ).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("anon", () => db.query("select * from public.ie_purchases"))).rejects.toThrow(/permission denied/);
+    await expect(
+      as("admin", () => db.query("insert into public.ie_purchases (reference, supplier, ordered_on) values ('X', 'Fournisseur', now())")),
+    ).rejects.toThrow(/permission denied/);
+  });
+
+  it("l'arrivée met le stock à jour une seule fois et trace le mouvement", async () => {
+    const purchase = await draft();
+    await setStatus(purchase.reference, "shipped");
+    await setStatus(purchase.reference, "received");
+    expect(await stockOf("ecouteurs-sans-fil")).toBe(50);
+    const moves = await db.query<{ delta: number; reason: string }>(
+      "select delta, reason from public.ie_stock_movements where reason = 'purchase'",
+    );
+    expect(moves.rows).toEqual([{ delta: 40, reason: "purchase" }]);
+    await expect(setStatus(purchase.reference, "received")).rejects.toThrow(/PURCHASE_LOCKED/);
+    await expect(savePurchase({ ...purchase, lines: purchase.lines })).rejects.toThrow(/PURCHASE_LOCKED/);
+    expect(await stockOf("ecouteurs-sans-fil")).toBe(50);
+  });
+
+  it("ne revient pas en arrière, et une annulation ne touche pas au stock", async () => {
+    const purchase = await draft();
+    await setStatus(purchase.reference, "paid");
+    await expect(setStatus(purchase.reference, "ordered")).rejects.toThrow(/INVALID_TRANSITION/);
+    await setStatus(purchase.reference, "cancelled");
+    expect(await stockOf("ecouteurs-sans-fil")).toBe(10);
+  });
+
+  it("une modification remplace les lignes", async () => {
+    const purchase = await draft();
+    const updated = await savePurchase({
+      reference: purchase.reference,
+      supplier: "Fournisseur Yiwu",
+      orderedOn: "2026-12-12",
+      shippingUsd: 0,
+      customsUsd: 0,
+      otherUsd: 0,
+      notes: "Proforma reçue",
+      lines: [{ productId: null, label: "Lot de sacs", quantity: 10, unitCostUsd: 3 }],
+    });
+    expect(updated.reference).toBe(purchase.reference);
+    expect(updated.lines).toHaveLength(1);
   });
 });

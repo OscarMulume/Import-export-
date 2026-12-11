@@ -126,3 +126,41 @@ describe("boutique locale (démonstration)", () => {
     ).rejects.toMatchObject({ code: "UNKNOWN_COMMUNE" });
   });
 });
+
+describe("achats fournisseur en démonstration locale", () => {
+  it("crée un achat, le fait arriver et ajoute le stock une seule fois", async () => {
+    const snapshot = await store.loadSnapshot();
+    const product = snapshot.products[0];
+    const before = product.stock;
+    const purchase = await store.savePurchase({
+      supplier: "Fournisseur Guangzhou",
+      orderedOn: "2026-12-11",
+      shippingUsd: 20,
+      customsUsd: 10,
+      otherUsd: 0,
+      notes: "",
+      lines: [
+        { productId: product.id, label: product.name, quantity: 24, unitCostUsd: 3 },
+        { productId: null, label: "Nouvel article à tester", quantity: 5, unitCostUsd: 2 },
+      ],
+    });
+    expect(purchase.status).toBe("draft");
+    expect(await store.listPurchases()).toHaveLength(1);
+
+    await store.setPurchaseStatus(purchase.reference, "shipped");
+    await expect(store.setPurchaseStatus(purchase.reference, "ordered")).rejects.toThrow(/étape précédente/);
+    const received = await store.setPurchaseStatus(purchase.reference, "received");
+    expect(received.receivedAt).not.toBeNull();
+    expect(await stock(product.id)).toBe(before + 24);
+
+    await expect(store.setPurchaseStatus(purchase.reference, "received")).rejects.toThrow(/ne peut plus/);
+    await expect(store.savePurchase({ ...purchase })).rejects.toThrow(/ne peut plus/);
+    expect(await stock(product.id)).toBe(before + 24);
+  });
+
+  it("refuse un achat sans fournisseur ni article", async () => {
+    await expect(
+      store.savePurchase({ supplier: "", orderedOn: "2026-12-11", shippingUsd: 0, customsUsd: 0, otherUsd: 0, notes: "", lines: [] }),
+    ).rejects.toThrow(/fournisseur/);
+  });
+});

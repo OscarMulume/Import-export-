@@ -11,6 +11,16 @@ import {
   type OrderStatus,
 } from "../order";
 import { isPaymentMethodId } from "../payment";
+import {
+  canMoveTo,
+  generatePurchaseReference,
+  isPurchaseEditable,
+  isPurchaseStatus,
+  validatePurchase,
+  type Purchase,
+  type PurchaseDraft,
+  type PurchaseStatus,
+} from "../purchases";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -27,6 +37,7 @@ import {
 
 export const LOCAL_STORE_KEY = "ie.store.v2";
 export const LOCAL_ORDERS_KEY = "ie.orders.v2";
+export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
 const MAX_LOCAL_ORDERS = 100;
 
 export type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
@@ -132,6 +143,29 @@ export function createLocalBackend(
   function writeOrders(orders: Order[]): void {
     try {
       storage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(orders.slice(0, MAX_LOCAL_ORDERS)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function readPurchases(): Purchase[] {
+    try {
+      const raw = storage.getItem(LOCAL_PURCHASES_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (p): p is Purchase =>
+              isRecord(p) && typeof p.reference === "string" && isPurchaseStatus(p.status) && Array.isArray(p.lines),
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writePurchases(purchases: Purchase[]): void {
+    try {
+      storage.setItem(LOCAL_PURCHASES_KEY, JSON.stringify(purchases.slice(0, 200)));
     } catch {
       throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
     }
@@ -375,6 +409,80 @@ export function createLocalBackend(
       snapshot.settings = { ...settings, mobileMoney: { ...settings.mobileMoney } };
       writeSnapshot(snapshot);
       return snapshot.settings;
+    },
+
+    async listPurchases() {
+      return readPurchases();
+    },
+
+    async savePurchase(draft: PurchaseDraft) {
+      const errors = validatePurchase(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const snapshot = readSnapshot();
+      for (const line of draft.lines) {
+        if (line.productId && !snapshot.products.some((p) => p.id === line.productId)) {
+          throw new StoreError("NOT_FOUND", "Produit introuvable.");
+        }
+      }
+      const purchases = readPurchases();
+      const fields = {
+        supplier: draft.supplier.trim(),
+        orderedOn: draft.orderedOn,
+        shippingUsd: draft.shippingUsd,
+        customsUsd: draft.customsUsd,
+        otherUsd: draft.otherUsd,
+        notes: draft.notes.trim(),
+        lines: draft.lines.map((l) => ({ ...l, label: l.label.trim() })),
+      };
+      if (draft.reference) {
+        const index = purchases.findIndex((p) => p.reference === draft.reference);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Achat introuvable.");
+        if (!isPurchaseEditable(purchases[index].status)) {
+          throw new StoreError("UNKNOWN", "Cet achat est arrivé ou annulé : il ne peut plus être modifié.");
+        }
+        purchases[index] = { ...purchases[index], ...fields };
+        writePurchases(purchases);
+        return purchases[index];
+      }
+      let reference = generatePurchaseReference(now(), random);
+      while (purchases.some((p) => p.reference === reference)) reference = generatePurchaseReference(now(), random);
+      const created: Purchase = {
+        ...fields,
+        reference,
+        status: "draft",
+        createdAt: now().toISOString(),
+        receivedAt: null,
+      };
+      writePurchases([created, ...purchases]);
+      return created;
+    },
+
+    async setPurchaseStatus(reference: string, status: PurchaseStatus) {
+      const purchases = readPurchases();
+      const index = purchases.findIndex((p) => p.reference === reference);
+      if (index === -1) throw new StoreError("NOT_FOUND", "Achat introuvable.");
+      const purchase = purchases[index];
+      if (!isPurchaseEditable(purchase.status)) {
+        throw new StoreError("UNKNOWN", "Cet achat est arrivé ou annulé : il ne peut plus être modifié.");
+      }
+      if (!canMoveTo(purchase.status, status)) {
+        throw new StoreError("UNKNOWN", "Un achat ne peut pas revenir à une étape précédente.");
+      }
+      if (status === "received") {
+        const snapshot = readSnapshot();
+        for (const line of purchase.lines) {
+          const product = snapshot.products.find((p) => p.id === line.productId);
+          if (product) product.stock += line.quantity;
+        }
+        writeSnapshot(snapshot);
+      }
+      purchases[index] = {
+        ...purchase,
+        status,
+        receivedAt: status === "received" ? now().toISOString() : purchase.receivedAt,
+      };
+      writePurchases(purchases);
+      return purchases[index];
     },
   };
 
