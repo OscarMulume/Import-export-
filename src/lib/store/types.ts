@@ -3,7 +3,7 @@ import type { CartLine } from "../cart";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
 import type { PaymentMethodId } from "../payment";
-import type { Purchase, PurchaseDraft, PurchaseStatus } from "../purchases";
+import type { Purchase, PurchaseDraft, PurchaseStatus, Supplier, SupplierDraft } from "../purchases";
 
 export type DeliveryZone = {
   id: string;
@@ -17,6 +17,9 @@ export type DeliveryZone = {
 
 export type MobileMoneyId = "mpesa" | "airtel" | "orange" | "afrimoney";
 
+/** Agrégateur de paiement mobile money en ligne ; "none" = paiement manuel seulement. */
+export type PaymentGatewayId = "none" | "pawapay" | "flexpay";
+
 export type StoreSettings = {
   shopName: string;
   demoMode: boolean;
@@ -26,6 +29,9 @@ export type StoreSettings = {
   mobileMoney: Record<MobileMoneyId, string>;
   /** Taux indicatif utilisé par l'administration pour proposer un prix en FC. */
   exchangeRateCdf: number;
+  /** Paiement mobile money en ligne (réservé au propriétaire ; coupé par défaut). */
+  onlinePayment: boolean;
+  paymentGateway: PaymentGatewayId;
 };
 
 export type StoreSnapshot = {
@@ -40,9 +46,21 @@ export type PlaceOrderInput = {
   paymentMethod: PaymentMethodId;
 };
 
+export type AdminRole = "owner" | "admin";
+
 export type AdminSession = {
   email: string;
   isAdmin: boolean;
+  /** null = pas dans l'équipe, ou adresse pas encore confirmée. */
+  role: AdminRole | null;
+  emailConfirmed: boolean;
+};
+
+export type TeamMember = {
+  email: string;
+  role: AdminRole;
+  /** L'adresse a été confirmée (lien reçu par e-mail ou connexion Google). */
+  confirmed: boolean;
 };
 
 export type ProductDraft = {
@@ -100,7 +118,15 @@ export interface StoreBackend {
   getSession(): Promise<AdminSession | null>;
   signIn(email: string, password: string): Promise<AdminSession>;
   signUp(email: string, password: string): Promise<{ needsConfirmation: boolean }>;
+  /** Connexion avec le compte Google (Gmail) ; la page est redirigée vers Google. */
+  signInWithGoogle(): Promise<void>;
+  /** Envoie un lien de connexion à usage unique à cette adresse. */
+  sendSignInLink(email: string): Promise<void>;
   signOut(): Promise<void>;
+
+  listTeam(): Promise<TeamMember[]>;
+  addTeamMember(email: string): Promise<TeamMember[]>;
+  removeTeamMember(email: string): Promise<TeamMember[]>;
 
   listOrders(): Promise<Order[]>;
   setOrderStatus(reference: string, status: OrderStatus, note?: string): Promise<Order>;
@@ -113,4 +139,7 @@ export interface StoreBackend {
   listPurchases(): Promise<Purchase[]>;
   savePurchase(draft: PurchaseDraft): Promise<Purchase>;
   setPurchaseStatus(reference: string, status: PurchaseStatus): Promise<Purchase>;
+
+  listSuppliers(): Promise<Supplier[]>;
+  saveSupplier(draft: SupplierDraft): Promise<Supplier>;
 }

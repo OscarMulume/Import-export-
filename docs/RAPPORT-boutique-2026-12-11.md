@@ -11,6 +11,7 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
 | 3. Administration `/admin` (commandes, produits/photos/stock, livraison, réglages) | `src/components/admin/*`, `src/app/admin/page.tsx` | lint + typecheck + 79 tests + export statique verts | idem | idem | oui |
 
 | 4. Achats en Chine, coût de revient, marge, résumé admin, tests d'écrans | `supabase/migrations/20261211000200_achats.sql`, `src/lib/purchases.ts`, `src/components/admin/purchases-panel.tsx`, `dashboard-panel.tsx`, tests jsdom | 101 verts (dont 20 SQL, 5 écrans) | voir `git log` | non poussé (voir plus bas) | oui (branche) |
+| 5. Paiement mobile money en ligne (coupé par défaut), connexion Google + lien e-mail, propriétaire et équipe, fournisseurs, transport et douane | `supabase/migrations/20261211000200_achats.sql`, `20261211000300_equipe_paiements.sql`, `supabase/functions/mobile-money/*`, `src/lib/payments/*`, `src/components/admin/{suppliers,team}-panel.tsx`, `online-payment-panel.tsx` | lint + typecheck + 132 tests (dont 31 SQL) + export statique verts | voir `git log` | `v0.4.0-paiements-equipe` (local) | voir plus bas |
 
 ## Mise en ligne
 
@@ -46,10 +47,26 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
 - Frais de livraison et produits : valeurs de **démonstration**, marquées comme telles, à remplacer
   dans `/admin`.
 
+## Étape 5 (demande d'Oscar, 11/12 18:41 Kinshasa)
+
+- Paiement en ligne : pawaPay (M-Pesa, Airtel Money, Orange Money) et FlexPay (les mêmes + Afrimoney)
+  branchés mais **coupés** ; activation par le propriétaire seul, après ouverture d'un compte marchand.
+  Wave : agrément annoncé le 17/11/2026, pas encore ouvert au public, aucune API : non intégré.
+- Administration : connexion Google (Gmail) et lien e-mail ; adresse confirmée obligatoire ; rôles
+  propriétaire / administrateur ; le propriétaire gère l'équipe et le paiement en ligne.
+- Achats : fiches fournisseurs, statut « À la douane », transport et douane par achat, arrivées attendues
+  dans le résumé.
+- Rien n'est appliqué en ligne : les migrations `achats` et `equipe_paiements` attendent le feu vert
+  d'Oscar ; la fonction `mobile-money` n'est pas déployée.
+- Non testé localement : la fonction Edge (Deno absent), la connexion Google réelle, l'appel réel aux API
+  pawaPay et FlexPay (aucun compte marchand).
+- Hors de cette mission : la messagerie mail sécurisée pour l'application Laïka (tâche séparée).
+
 ## Questions pour Oscar
 
 1. Produits réels : nom, catégorie, prix USD et CDF, quantité reçue, photos.
 2. Numéros de réception M-Pesa / Airtel Money / Orange Money / Afrimoney et numéro WhatsApp.
 3. Frais de livraison réels par zone (centre, sud, ouest, est) et délais.
 4. Paiement à la livraison : à garder activé ou non.
-5. Prestataire de paiement en ligne à retenir, le cas échéant.
+5. Prestataire de paiement en ligne à retenir : pawaPay ou FlexPay (compte marchand à ouvrir par Oscar).
+6. « J'ai plusieurs formats de… » et « les fournisseurs, je ne verrai pas » : phrases incomplètes, à préciser.

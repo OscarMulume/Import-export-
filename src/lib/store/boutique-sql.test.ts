@@ -19,16 +19,41 @@ const ACHATS = readFileSync(
   "utf8",
 );
 
+const EQUIPE = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261211000300_equipe_paiements.sql"),
+  "utf8",
+);
+
+/** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
+async function migrateAll() {
+  await db.exec(MIGRATION);
+  await db.exec(ACHATS);
+  await db.exec(EQUIPE);
+}
+
+const USERS = {
+  owner: { sub: "00000000-0000-4000-8000-000000000001", email: "patron@example.com" },
+  helper: { sub: "00000000-0000-4000-8000-000000000002", email: "aide@example.com" },
+  unconfirmed: { sub: "00000000-0000-4000-8000-000000000003", email: "pasconfirme@example.com" },
+  stranger: { sub: "00000000-0000-4000-8000-000000000004", email: "inconnu@example.com" },
+} as const;
+
 const SUPABASE_STUBS = `
 create schema if not exists auth;
+create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
+create or replace function auth.uid() returns uuid language sql stable as $$
+  select nullif(coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub', '')::uuid
+$$;
 create or replace function auth.jwt() returns jsonb language sql stable as $$
   select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb
 $$;
 create role anon nologin;
 create role authenticated nologin;
-grant usage on schema public to anon, authenticated;
-grant usage on schema auth to anon, authenticated;
-grant execute on function auth.jwt() to anon, authenticated;
+create role service_role nologin bypassrls;
+grant usage on schema public to anon, authenticated, service_role;
+grant usage on schema auth to anon, authenticated, service_role;
+grant execute on function auth.jwt(), auth.uid() to anon, authenticated, service_role;
+alter default privileges in schema public grant all on tables to service_role;
 -- Comme Supabase : droits par défaut accordés directement à anon/authenticated.
 alter default privileges in schema public grant all on tables to anon, authenticated;
 alter default privileges in schema public grant execute on functions to anon, authenticated;
@@ -47,15 +72,19 @@ type OrderJson = {
   items: { name: string; quantity: number }[];
 };
 
-async function as<T>(role: "anon" | "authenticated" | "admin" | "stranger", fn: () => Promise<T>): Promise<T> {
-  const claims =
+type Who = "anon" | "admin" | "helper" | "unconfirmed" | "stranger" | "service";
+
+/** « admin » = le propriétaire (patron@example.com), adresse confirmée. */
+async function as<T>(role: Who, fn: () => Promise<T>): Promise<T> {
+  const user =
     role === "admin"
-      ? { email: "patron@example.com", role: "authenticated" }
-      : role === "stranger"
-        ? { email: "inconnu@example.com", role: "authenticated" }
-        : {};
+      ? USERS.owner
+      : role === "helper" || role === "unconfirmed" || role === "stranger"
+        ? USERS[role]
+        : null;
+  const claims = user ? { sub: user.sub, email: user.email, role: "authenticated" } : {};
   await db.exec(`select set_config('request.jwt.claims', '${JSON.stringify(claims)}', false)`);
-  await db.exec(`set role ${role === "anon" ? "anon" : "authenticated"}`);
+  await db.exec(`set role ${role === "anon" ? "anon" : role === "service" ? "service_role" : "authenticated"}`);
   try {
     return await fn();
   } finally {
@@ -93,9 +122,18 @@ async function placeOrder(items: { productId: string; quantity: number }[], meth
 beforeAll(async () => {
   db = await PGlite.create();
   await db.exec(SUPABASE_STUBS);
-  await db.exec(MIGRATION);
-  await db.exec(ACHATS);
-  await db.exec("insert into public.ie_admins (email) values ('patron@example.com')");
+  await migrateAll();
+  await db.exec(`
+    insert into auth.users (id, email, email_confirmed_at) values
+      ('${USERS.owner.sub}', '${USERS.owner.email}', now()),
+      ('${USERS.helper.sub}', '${USERS.helper.email}', now()),
+      ('${USERS.unconfirmed.sub}', '${USERS.unconfirmed.email}', null),
+      ('${USERS.stranger.sub}', '${USERS.stranger.email}', now());
+    insert into public.ie_admins (email, role) values
+      ('${USERS.owner.email}', 'owner'),
+      ('${USERS.helper.email}', 'admin'),
+      ('${USERS.unconfirmed.email}', 'admin');
+  `);
   baseline = "ok";
 }, 60_000);
 
@@ -108,8 +146,10 @@ beforeEach(async () => {
   await db.exec(`
     delete from public.ie_orders;
     delete from public.ie_purchases;
+    delete from public.ie_suppliers;
+    update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
-    update public.ie_products set stock = 10, active = true;
+    update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true;
   `);
 });
@@ -117,7 +157,7 @@ beforeEach(async () => {
 describe("migration boutique (PostgreSQL)", () => {
   it("s'applique deux fois sans erreur (idempotente)", async () => {
     expect(baseline).toBe("ok");
-    await db.exec(MIGRATION);
+    await migrateAll();
     const zones = await db.query<{ n: number }>("select count(*)::int as n from public.ie_delivery_zones");
     expect(zones.rows[0].n).toBe(4);
   });
@@ -315,7 +355,7 @@ describe("achats fournisseur (PostgreSQL)", () => {
   }
 
   it("s'applique deux fois sans erreur", async () => {
-    await db.exec(ACHATS);
+    await migrateAll();
   });
 
   it("l'admin crée un achat ; personne d'autre ne le voit ni ne l'écrit", async () => {
@@ -371,5 +411,234 @@ describe("achats fournisseur (PostgreSQL)", () => {
     });
     expect(updated.reference).toBe(purchase.reference);
     expect(updated.lines).toHaveLength(1);
+  });
+});
+
+describe("fournisseurs, transport et douane (PostgreSQL)", () => {
+  async function saveSupplier(payload: Record<string, unknown>, who: Who = "admin") {
+    const res = await as(who, () =>
+      db.query<{ s: { id: string; name: string; active: boolean } }>("select public.ie_save_supplier($1::jsonb) as s", [
+        JSON.stringify(payload),
+      ]),
+    );
+    return res.rows[0].s;
+  }
+
+  it("l'équipe crée et modifie une fiche fournisseur ; les autres ne la voient pas", async () => {
+    const supplier = await saveSupplier({ name: "Usine Yiwu", city: "Yiwu", wechat: "yiwu-shop", products: "Sacs" });
+    expect(supplier.name).toBe("Usine Yiwu");
+    const renamed = await saveSupplier({ id: supplier.id, name: "Usine Yiwu Bags", active: false }, "helper");
+    expect(renamed.name).toBe("Usine Yiwu Bags");
+    expect(renamed.active).toBe(false);
+
+    await expect(saveSupplier({ name: "Pirate" }, "stranger")).rejects.toThrow(/FORBIDDEN/);
+    await expect(saveSupplier({ name: "Pas confirmé" }, "unconfirmed")).rejects.toThrow(/FORBIDDEN/);
+    const seen = await as("stranger", () => db.query("select id from public.ie_suppliers"));
+    expect(seen.rows).toHaveLength(0);
+    await expect(as("anon", () => db.query("select id from public.ie_suppliers"))).rejects.toThrow(/permission denied/);
+  });
+
+  it("un achat lié à une fiche reprend son nom et garde le suivi du transport et de la douane", async () => {
+    const supplier = await saveSupplier({ name: "Atelier Guangzhou" });
+    const purchase = await as("admin", async () => {
+      const res = await db.query<{ p: Record<string, unknown> }>("select public.ie_save_purchase($1::jsonb) as p", [
+        JSON.stringify({
+          supplierId: supplier.id,
+          supplier: "",
+          orderedOn: "2026-12-11",
+          shippingUsd: 80,
+          customsUsd: 45,
+          transportMode: "sea",
+          forwarder: "Transitaire Matadi",
+          trackingNumber: "CNT-123",
+          shippedOn: "2026-12-20",
+          expectedOn: "2027-02-10",
+          customsDeclaration: "DEC-1",
+          customsAgent: "Agence en douane",
+          lines: [{ productId: null, label: "Sacs", quantity: 100, unitCostUsd: 2 }],
+        }),
+      ]);
+      return res.rows[0].p;
+    });
+    expect(purchase).toMatchObject({
+      supplier: "Atelier Guangzhou",
+      supplierId: supplier.id,
+      transportMode: "sea",
+      trackingNumber: "CNT-123",
+      expectedOn: "2027-02-10",
+      customsDeclaration: "DEC-1",
+    });
+
+    const step = (status: string) =>
+      as("admin", () => db.query("select public.ie_set_purchase_status($1, $2)", [purchase.reference, status]));
+    await step("shipped");
+    await step("customs");
+    await expect(step("shipped")).rejects.toThrow(/INVALID_TRANSITION/);
+    await step("received");
+  });
+
+  it("refuse un mode de transport inconnu", async () => {
+    await expect(
+      as("admin", () =>
+        db.query("select public.ie_save_purchase($1::jsonb)", [
+          JSON.stringify({
+            supplier: "Fournisseur",
+            orderedOn: "2026-12-11",
+            transportMode: "fusée",
+            lines: [{ productId: null, label: "X", quantity: 1, unitCostUsd: 1 }],
+          }),
+        ]),
+      ),
+    ).rejects.toThrow(/check constraint/);
+  });
+});
+
+describe("propriétaire et équipe (PostgreSQL)", () => {
+  async function roleOf(who: Who) {
+    const res = await as(who, () => db.query<{ r: string | null }>("select public.ie_admin_role() as r"));
+    return res.rows[0].r;
+  }
+
+  it("exige une adresse confirmée et distingue propriétaire et administrateur", async () => {
+    expect(await roleOf("admin")).toBe("owner");
+    expect(await roleOf("helper")).toBe("admin");
+    expect(await roleOf("unconfirmed")).toBeNull();
+    expect(await roleOf("stranger")).toBeNull();
+    const orders = await as("unconfirmed", () => db.query("select id from public.ie_orders"));
+    expect(orders.rows).toHaveLength(0);
+  });
+
+  it("seul le propriétaire gère l'équipe et ne peut pas être retiré", async () => {
+    const list = await as("admin", () =>
+      db.query<{ l: { email: string; role: string; confirmed: boolean }[] }>("select public.ie_add_admin('Nouveau@Example.com') as l"),
+    );
+    expect(list.rows[0].l.map((a) => a.email)).toContain("nouveau@example.com");
+    expect(list.rows[0].l.find((a) => a.email === "pasconfirme@example.com")?.confirmed).toBe(false);
+
+    await expect(as("helper", () => db.query("select public.ie_add_admin('x@example.com')"))).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("admin", () => db.query("select public.ie_remove_admin('patron@example.com')"))).rejects.toThrow(
+      /CANNOT_REMOVE_OWNER/,
+    );
+    await as("admin", () => db.query("select public.ie_remove_admin('nouveau@example.com')"));
+    const left = await db.query("select email from public.ie_admins where email = 'nouveau@example.com'");
+    expect(left.rows).toHaveLength(0);
+    await expect(as("admin", () => db.query("insert into public.ie_admins (email) values ('y@example.com')"))).rejects.toThrow(
+      /permission denied/,
+    );
+  });
+
+  it("seul le propriétaire active le paiement en ligne", async () => {
+    await expect(
+      as("helper", () => db.query("update public.ie_settings set online_payment = true, payment_gateway = 'pawapay'")),
+    ).rejects.toThrow(/OWNER_ONLY/);
+    await expect(as("admin", () => db.query("update public.ie_settings set online_payment = true"))).rejects.toThrow(
+      /GATEWAY_REQUIRED/,
+    );
+    await as("admin", () => db.query("update public.ie_settings set online_payment = true, payment_gateway = 'pawapay'"));
+    // Un administrateur peut toujours changer le reste des réglages.
+    await as("helper", () => db.query("update public.ie_settings set contact_phone = '0810000000'"));
+  });
+});
+
+describe("paiement mobile money en ligne (PostgreSQL)", () => {
+  type PaymentJson = { paymentId: string; amount: string; currency: string; status: string; orderStatus: string };
+
+  async function realOrder(method = "mpesa") {
+    await db.exec("update public.ie_settings set demo_mode = false");
+    await db.exec("update public.ie_products set demo = false");
+    const ecouteurs = await productId("ecouteurs-sans-fil");
+    return placeOrder([{ productId: ecouteurs, quantity: 2 }], method);
+  }
+
+  async function enable(gateway = "pawapay") {
+    await db.exec(`update public.ie_settings set online_payment = true, payment_gateway = '${gateway}'`);
+  }
+
+  async function start(reference: string, phone = customer.phone, operator = "mpesa", currency = "USD") {
+    const res = await as("service", () =>
+      db.query<{ p: PaymentJson }>("select public.ie_start_gateway_payment($1, $2, $3, $4, $5) as p", [
+        reference,
+        phone,
+        operator,
+        currency,
+        "0812345678",
+      ]),
+    );
+    return res.rows[0].p;
+  }
+
+  async function recordAs(id: string, status: string, amount?: string, currency?: string) {
+    const res = await as("service", () =>
+      db.query<{ p: PaymentJson }>("select public.ie_record_gateway_payment($1, $2, $3, $4, 'TX-1') as p", [
+        id,
+        status,
+        amount ?? null,
+        currency ?? null,
+      ]),
+    );
+    return res.rows[0].p;
+  }
+
+  it("reste coupé tant que le propriétaire ne l'active pas", async () => {
+    const order = await realOrder();
+    await expect(start(order.reference)).rejects.toThrow(/ONLINE_PAYMENT_DISABLED/);
+  });
+
+  it("prend le montant de la commande et ne marque payé qu'après confirmation exacte", async () => {
+    const order = await realOrder();
+    await enable();
+    const payment = await start(order.reference);
+    expect(payment.amount).toBe(Number(order.totals.usd).toFixed(2));
+    expect(payment.currency).toBe("USD");
+    expect(payment.status).toBe("initiated");
+
+    await expect(start(order.reference)).rejects.toThrow(/PAYMENT_IN_PROGRESS/);
+
+    const pending = await recordAs(payment.paymentId, "processing");
+    expect(pending.orderStatus).toBe("pending_payment");
+
+    const done = await recordAs(payment.paymentId, "completed", payment.amount, "USD");
+    expect(done.status).toBe("completed");
+    expect(done.orderStatus).toBe("paid");
+
+    // Un statut final ne bouge plus.
+    const again = await recordAs(payment.paymentId, "failed");
+    expect(again.status).toBe("completed");
+  });
+
+  it("met en vérification un montant ou une devise qui ne correspond pas", async () => {
+    const order = await realOrder();
+    await enable();
+    const payment = await start(order.reference, customer.phone, "orange", "CDF");
+    expect(payment.amount).toBe(String(order.totals.cdf));
+    const odd = await recordAs(payment.paymentId, "completed", "1000", "CDF");
+    expect(odd.status).toBe("review");
+    expect(odd.orderStatus).toBe("pending_payment");
+  });
+
+  it("refuse une commande de démonstration, un mauvais téléphone et Afrimoney via pawaPay", async () => {
+    const tshirt = await productId("t-shirt-coton-unisexe");
+    const demo = await placeOrder([{ productId: tshirt, quantity: 1 }], "mpesa");
+    await enable();
+    await expect(start(demo.reference)).rejects.toThrow(/DEMO_ORDER/);
+
+    const order = await realOrder("afrimoney");
+    await expect(start(order.reference, "0999999999")).rejects.toThrow(/NOT_FOUND/);
+    await expect(start(order.reference, customer.phone, "afrimoney")).rejects.toThrow(/OPERATOR_UNSUPPORTED/);
+    await enable("flexpay");
+    const viaFlexpay = await start(order.reference, customer.phone, "afrimoney");
+    expect(viaFlexpay.status).toBe("initiated");
+  });
+
+  it("n'est accessible ni aux visiteurs ni à l'équipe", async () => {
+    const order = await realOrder();
+    await enable();
+    await expect(
+      as("anon", () => db.query("select public.ie_start_gateway_payment($1, $2, 'mpesa', 'USD', '0812345678')", [order.reference, customer.phone])),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      as("admin", () => db.query("select public.ie_record_gateway_payment(gen_random_uuid(), 'completed')")),
+    ).rejects.toThrow(/permission denied/);
+    await expect(as("anon", () => db.query("select * from public.ie_payments"))).rejects.toThrow(/permission denied/);
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { FlutterwaveCardButton } from "@/components/flutterwave-card-button";
 import { PaymentLogo } from "@/components/payment-logo";
 import { stockIssues } from "@/lib/cart";
@@ -25,6 +25,8 @@ import {
   type PaymentMethodId,
 } from "@/lib/payment";
 import { isFlutterwaveConfigured } from "@/lib/payments/provider";
+import { onlineOperators, type OnlineOperator } from "@/lib/payments/mobile-money-client";
+import { OnlinePaymentPanel } from "./online-payment-panel";
 import { whatsappLink } from "@/lib/store/defaults";
 import { zoneForCommune } from "@/lib/store/kinshasa";
 import { useStore } from "@/lib/store-context";
@@ -144,15 +146,21 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
 
   const numbers = settings.mobileMoney;
   const cardReady = isFlutterwaveConfigured();
+  const online = useMemo(
+    () => onlineOperators({ onlinePayment: settings.onlinePayment, paymentGateway: settings.paymentGateway }),
+    [settings.onlinePayment, settings.paymentGateway],
+  );
 
   const available = useMemo(
     () =>
       paymentMethods.filter((item) => {
         if (item.kind === "cash_on_delivery") return settings.cashOnDelivery;
-        if (item.kind === "mobile_money") return Boolean(getMobileMoneyNumber(item.id, numbers));
+        if (item.kind === "mobile_money") {
+          return Boolean(getMobileMoneyNumber(item.id, numbers)) || online.includes(item.id as OnlineOperator);
+        }
         return cardReady;
       }),
-    [settings.cashOnDelivery, numbers, cardReady],
+    [settings.cashOnDelivery, numbers, cardReady, online],
   );
 
   const zone = zoneForCommune(zones, customer.commune);
@@ -233,6 +241,10 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     }
   }
 
+  const handleOnlineStatus = useCallback((status: OrderStatus) => {
+    setOrder((current) => (current ? { ...current, status } : current));
+  }, []);
+
   function handleCardResult(status: OrderStatus, message: string) {
     if (!order) return;
     setOrder({ ...order, status });
@@ -280,9 +292,22 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
           </div>
         </div>
 
-        {chosen?.kind === "mobile_money" ? (
+        {chosen?.kind === "mobile_money" && online.includes(chosen.id as OnlineOperator) && !order.demo ? (
+          <OnlinePaymentPanel
+            order={order}
+            operator={chosen.id as OnlineOperator}
+            operatorLabel={chosen.label}
+            onOrderStatus={handleOnlineStatus}
+          />
+        ) : null}
+
+        {chosen?.kind === "mobile_money" && number ? (
           <div className="space-y-2 rounded-2xl bg-surface-alt p-4 text-sm">
-            <p className="font-semibold">Paiement {chosen.label}</p>
+            <p className="font-semibold">
+              {online.includes(chosen.id as OnlineOperator) && !order.demo
+                ? `Ou payez par transfert ${chosen.label}`
+                : `Paiement ${chosen.label}`}
+            </p>
             <p>
               Envoyez <strong>{formatCdf(order.totals.cdf)}</strong> (ou{" "}
               <strong>{formatUsd(order.totals.usd)}</strong>) au <strong>{number}</strong>
@@ -343,7 +368,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         </div>
 
         <p className="text-xs text-muted">
-          Le statut « payée » n’apparaît qu’après vérification du paiement par la boutique.
+          Le statut « payée » n’apparaît qu’après confirmation de l’opérateur ou vérification par la boutique.
           {mode === "local" ? " Démonstration : cette commande reste dans ce navigateur." : ""}
         </p>
       </div>

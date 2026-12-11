@@ -18,6 +18,8 @@ export function defaultSettings(): StoreSettings {
       afrimoney: (process.env.NEXT_PUBLIC_AFRIMONEY_NUMBER ?? "").trim(),
     },
     exchangeRateCdf: 0,
+    onlinePayment: false,
+    paymentGateway: "none",
   };
 }
 

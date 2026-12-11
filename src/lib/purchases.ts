@@ -7,7 +7,7 @@ import type { Order } from "./order";
  * Le coût de revient d'un article = prix d'achat + sa part des frais
  * (transport, douane, autres), répartie selon la valeur de chaque ligne.
  */
-export const PURCHASE_STATUSES = ["draft", "ordered", "paid", "shipped", "received", "cancelled"] as const;
+export const PURCHASE_STATUSES = ["draft", "ordered", "paid", "shipped", "customs", "received", "cancelled"] as const;
 export type PurchaseStatus = (typeof PURCHASE_STATUSES)[number];
 
 export type PurchaseLine = {
@@ -18,9 +18,119 @@ export type PurchaseLine = {
   unitCostUsd: number;
 };
 
+export const TRANSPORT_MODES = ["sea", "air", "express", "road"] as const;
+export type TransportMode = (typeof TRANSPORT_MODES)[number];
+
+const TRANSPORT_LABELS: Record<TransportMode, string> = {
+  sea: "Bateau (conteneur ou groupage)",
+  air: "Avion (fret aérien)",
+  express: "Express (colis)",
+  road: "Route",
+};
+
+export function transportModeLabel(mode: TransportMode): string {
+  return TRANSPORT_LABELS[mode];
+}
+
+export function isTransportMode(value: unknown): value is TransportMode {
+  return typeof value === "string" && (TRANSPORT_MODES as readonly string[]).includes(value);
+}
+
+/** Suivi du transport et de la douane d'un achat. Dates au format AAAA-MM-JJ, "" = non renseignée. */
+export type PurchaseShipping = {
+  mode: TransportMode | null;
+  forwarder: string;
+  trackingNumber: string;
+  shippedOn: string;
+  expectedOn: string;
+  customsDeclaration: string;
+  customsAgent: string;
+};
+
+export function emptyShipping(): PurchaseShipping {
+  return {
+    mode: null,
+    forwarder: "",
+    trackingNumber: "",
+    shippedOn: "",
+    expectedOn: "",
+    customsDeclaration: "",
+    customsAgent: "",
+  };
+}
+
+export type Supplier = {
+  id: string;
+  name: string;
+  country: string;
+  city: string;
+  contactName: string;
+  phone: string;
+  wechat: string;
+  email: string;
+  website: string;
+  /** Ce que vend ce fournisseur, en quelques mots. */
+  products: string;
+  /** Conditions : acompte, délai, quantité minimum… */
+  paymentTerms: string;
+  notes: string;
+  active: boolean;
+};
+
+export type SupplierDraft = Omit<Supplier, "id"> & { id?: string };
+
+export function emptySupplier(): SupplierDraft {
+  return {
+    name: "",
+    country: "Chine",
+    city: "",
+    contactName: "",
+    phone: "",
+    wechat: "",
+    email: "",
+    website: "",
+    products: "",
+    paymentTerms: "",
+    notes: "",
+    active: true,
+  };
+}
+
+export function validateSupplier(draft: SupplierDraft): string[] {
+  const errors: string[] = [];
+  const name = draft.name.trim();
+  if (name.length < 2 || name.length > 120) errors.push("Indiquez le nom du fournisseur.");
+  const country = draft.country.trim();
+  if (country.length < 2 || country.length > 60) errors.push("Indiquez le pays du fournisseur.");
+  const email = draft.email.trim();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push("L’adresse e-mail du fournisseur n’est pas valide.");
+  const website = draft.website.trim();
+  if (website && !/^https?:\/\//.test(website)) errors.push("Le site du fournisseur doit commencer par https://.");
+  if (draft.notes.length > 1000) errors.push("La note est trop longue (1 000 caractères au plus).");
+  if (draft.products.length > 300 || draft.paymentTerms.length > 300) errors.push("Un champ est trop long (300 caractères au plus).");
+  return errors;
+}
+
+export type SupplierStats = { purchases: number; openPurchases: number; totalUsd: number; lastOrderedOn: string | null };
+
+/** Ce que la boutique a acheté chez ce fournisseur (achats non annulés). */
+export function supplierStats(supplier: Pick<Supplier, "id">, purchases: Purchase[]): SupplierStats {
+  const mine = purchases.filter((p) => p.supplierId === supplier.id && p.status !== "cancelled");
+  const last = mine.map((p) => p.orderedOn).sort().at(-1) ?? null;
+  return {
+    purchases: mine.length,
+    openPurchases: mine.filter((p) => isPurchaseEditable(p.status) && p.status !== "draft").length,
+    totalUsd: roundUsd(mine.reduce((sum, p) => sum + purchaseTotals(p).totalUsd, 0)),
+    lastOrderedOn: last,
+  };
+}
+
 export type Purchase = {
   reference: string;
   supplier: string;
+  /** Fiche fournisseur liée, si l'achat a été fait avec une fiche. */
+  supplierId?: string | null;
+  shipping?: PurchaseShipping;
   /** Date de commande, AAAA-MM-JJ. */
   orderedOn: string;
   status: PurchaseStatus;
@@ -45,11 +155,12 @@ const STATUS_LABELS: Record<PurchaseStatus, string> = {
   ordered: "Commandé",
   paid: "Payé au fournisseur",
   shipped: "En transit",
+  customs: "À la douane",
   received: "Arrivé en stock",
   cancelled: "Annulé",
 };
 
-const FLOW: PurchaseStatus[] = ["draft", "ordered", "paid", "shipped", "received"];
+const FLOW: PurchaseStatus[] = ["draft", "ordered", "paid", "shipped", "customs", "received"];
 
 export function isPurchaseStatus(value: unknown): value is PurchaseStatus {
   return typeof value === "string" && (PURCHASE_STATUSES as readonly string[]).includes(value);
@@ -94,6 +205,20 @@ export function validatePurchase(draft: PurchaseDraft): string[] {
     if (!Number.isFinite(value) || value < 0) errors.push(`Le montant « ${label} » doit être positif ou nul.`);
   }
   if (draft.notes.length > 1000) errors.push("La note est trop longue (1 000 caractères au plus).");
+  const shipping = draft.shipping;
+  if (shipping) {
+    if (shipping.shippedOn && !isIsoDate(shipping.shippedOn)) errors.push("La date d’expédition n’est pas valide.");
+    if (shipping.expectedOn && !isIsoDate(shipping.expectedOn)) errors.push("La date d’arrivée prévue n’est pas valide.");
+    if (shipping.shippedOn && shipping.expectedOn && shipping.expectedOn < shipping.shippedOn) {
+      errors.push("L’arrivée prévue doit venir après l’expédition.");
+    }
+    for (const value of [shipping.forwarder, shipping.trackingNumber, shipping.customsDeclaration, shipping.customsAgent]) {
+      if (value.length > 120) {
+        errors.push("Un champ du transport ou de la douane est trop long (120 caractères au plus).");
+        break;
+      }
+    }
+  }
   if (draft.lines.length === 0) errors.push("Ajoutez au moins un article.");
   if (draft.lines.length > MAX_PURCHASE_LINES) errors.push(`${MAX_PURCHASE_LINES} articles au plus par achat.`);
   draft.lines.forEach((line, index) => {
@@ -225,13 +350,27 @@ export type DashboardSummary = {
   /** Argent engagé chez le fournisseur dans des achats pas encore arrivés. */
   inTransitUsd: number;
   openPurchases: number;
+  /** Achats en route dont l'arrivée est prévue dans les 14 jours (ou déjà dépassée). */
+  arrivingSoon: Purchase[];
 };
 
 const SOLD: Order["status"][] = ["paid", "preparing", "shipped", "delivered"];
 
-export function dashboardSummary(orders: Order[], products: Product[], purchases: Purchase[]): DashboardSummary {
+function addDays(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+export function dashboardSummary(
+  orders: Order[],
+  products: Product[],
+  purchases: Purchase[],
+  today = new Date().toISOString().slice(0, 10),
+): DashboardSummary {
   const sold = orders.filter((o) => SOLD.includes(o.status) && !o.demo);
-  const open = purchases.filter((p) => p.status === "ordered" || p.status === "paid" || p.status === "shipped");
+  const open = purchases.filter((p) => ["ordered", "paid", "shipped", "customs"].includes(p.status));
+  const horizon = addDays(today, 14);
   const active = products.filter((p) => p.active);
   return {
     toConfirm: orders.filter((o) => o.status === "pending_payment" || o.status === "awaiting_confirmation").length,
@@ -244,5 +383,9 @@ export function dashboardSummary(orders: Order[], products: Product[], purchases
     outOfStock: active.filter((p) => p.stock === 0),
     inTransitUsd: roundUsd(open.reduce((sum, p) => sum + purchaseTotals(p).totalUsd, 0)),
     openPurchases: open.length,
+    arrivingSoon: open
+      .filter((p) => (p.status === "shipped" || p.status === "customs") && p.shipping?.expectedOn)
+      .filter((p) => (p.shipping?.expectedOn ?? "") <= horizon)
+      .sort((a, b) => (a.shipping?.expectedOn ?? "").localeCompare(b.shipping?.expectedOn ?? "")),
   };
 }

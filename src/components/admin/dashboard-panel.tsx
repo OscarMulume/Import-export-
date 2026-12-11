@@ -88,6 +88,16 @@ export function DashboardPanel({ onOpen }: { onOpen: (tab: "commandes" | "produi
               ? "Aucun achat en cours chez le fournisseur."
               : `${summary.openPurchases} achat${summary.openPurchases > 1 ? "s" : ""} en cours, ${formatUsd(summary.inTransitUsd)} engagés.`}
           </p>
+          {summary.arrivingSoon.length > 0 ? (
+            <ul className="space-y-1 text-sm" aria-label="Arrivées prévues sous 14 jours">
+              {summary.arrivingSoon.map((p) => (
+                <li key={p.reference}>
+                  <span className="font-medium">{p.status === "customs" ? "À la douane" : "En route"}</span> ·{" "}
+                  {p.supplier}, arrivée prévue le {p.shipping?.expectedOn}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <button type="button" className="btn btn-ghost btn-compact" onClick={() => onOpen("achats")}>
             Voir les achats
           </button>

@@ -32,13 +32,46 @@ afterEach(() => {
 });
 
 describe("administration (démonstration locale)", () => {
-  it("ouvre sur le résumé avec les six onglets", async () => {
+  it("ouvre sur le résumé avec les huit onglets du propriétaire", async () => {
     renderAdmin();
     expect(await screen.findByRole("heading", { name: "Résumé" })).toBeTruthy();
-    for (const label of ["Résumé", "Commandes", "Produits et stock", "Achats en Chine", "Livraison", "Réglages"]) {
+    for (const label of [
+      "Résumé",
+      "Commandes",
+      "Produits et stock",
+      "Achats en Chine",
+      "Fournisseurs",
+      "Livraison",
+      "Réglages",
+      "Équipe",
+    ]) {
       expect(screen.getByRole("tab", { name: label })).toBeTruthy();
     }
     expect(screen.getByText("Paiements à confirmer")).toBeTruthy();
+  });
+
+  it("crée une fiche fournisseur et la propose dans un nouvel achat", async () => {
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Fournisseurs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Nouveau fournisseur" }));
+    const form = screen.getByRole("form", { name: "Fiche fournisseur" });
+    fireEvent.change(within(form).getByLabelText("Nom du fournisseur"), { target: { value: "Atelier Yiwu" } });
+    fireEvent.change(within(form).getByLabelText("Ville"), { target: { value: "Yiwu" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Enregistrer le fournisseur" }));
+    expect(await screen.findByRole("heading", { name: "Atelier Yiwu" })).toBeTruthy();
+    expect(screen.getByText("Aucun achat pour le moment.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Achats en Chine" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Nouvel achat" }));
+    const purchase = screen.getByRole("form", { name: "Achat fournisseur" });
+    expect(await within(purchase).findByRole("option", { name: "Atelier Yiwu (Yiwu)" })).toBeTruthy();
+    expect(within(purchase).getByLabelText("Mode de transport")).toBeTruthy();
+  });
+
+  it("montre l’équipe au propriétaire", async () => {
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Équipe" }));
+    expect(await screen.findByRole("heading", { name: "Équipe" })).toBeTruthy();
   });
 
   it("enregistre un achat en Chine, calcule le coût de revient et le fait entrer en stock", async () => {

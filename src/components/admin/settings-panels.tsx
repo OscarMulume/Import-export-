@@ -122,7 +122,13 @@ const MOBILE_MONEY: { id: MobileMoneyId; label: string }[] = [
   { id: "afrimoney", label: "Afrimoney (Africell)" },
 ];
 
-export function SettingsPanel() {
+const GATEWAYS: { id: StoreSettings["paymentGateway"]; label: string; covers: string }[] = [
+  { id: "none", label: "Aucun (paiement manuel seulement)", covers: "" },
+  { id: "pawapay", label: "pawaPay", covers: "M-Pesa, Airtel Money et Orange Money, en USD et en FC." },
+  { id: "flexpay", label: "FlexPay", covers: "M-Pesa, Airtel Money, Orange Money et Afrimoney." },
+];
+
+export function SettingsPanel({ isOwner }: { isOwner: boolean }) {
   const { settings, backend, refresh } = useStore();
   const [draft, setDraft] = useState<StoreSettings>(settings);
   const [busy, setBusy] = useState(false);
@@ -149,8 +155,8 @@ export function SettingsPanel() {
           Réglages de la boutique
         </h2>
         <p className="text-sm text-muted">
-          Un numéro vide = moyen de paiement caché aux clients. Rien n’est débité automatiquement : vous
-          confirmez chaque paiement reçu dans « Commandes ».
+          Un numéro vide = transfert manuel caché aux clients. Un paiement reçu par transfert manuel se
+          confirme dans « Commandes » ; un paiement en ligne se confirme seul quand l’opérateur le valide.
         </p>
       </div>
 
@@ -215,6 +221,54 @@ export function SettingsPanel() {
             </Field>
           ))}
         </div>
+      </div>
+
+      <div className="card space-y-3 p-5" aria-labelledby="reglage-en-ligne-titre">
+        <h3 id="reglage-en-ligne-titre" className="font-semibold">
+          Paiement mobile money en ligne
+        </h3>
+        <p className="text-sm text-muted">
+          Le client reçoit la demande sur son téléphone et la valide avec son code PIN. Il faut d’abord un
+          compte marchand chez l’agrégateur et sa clé enregistrée sur le serveur (jamais ici).
+          {isOwner ? "" : " Seul le propriétaire peut modifier ce réglage."}
+        </p>
+        <Field id="reglage-agregateur" label="Agrégateur">
+          <select
+            id="reglage-agregateur"
+            value={draft.paymentGateway}
+            disabled={!isOwner}
+            onChange={(event) => {
+              const paymentGateway = event.target.value as StoreSettings["paymentGateway"];
+              setDraft({
+                ...draft,
+                paymentGateway,
+                onlinePayment: paymentGateway === "none" ? false : draft.onlinePayment,
+              });
+            }}
+            className={adminInput}
+          >
+            {GATEWAYS.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {GATEWAYS.find((item) => item.id === draft.paymentGateway)?.covers ? (
+          <p className="text-xs text-muted">{GATEWAYS.find((item) => item.id === draft.paymentGateway)?.covers}</p>
+        ) : null}
+        <Toggle
+          id="reglage-en-ligne"
+          label="Proposer le paiement en ligne aux clients"
+          checked={draft.onlinePayment}
+          onChange={(value) => setDraft({ ...draft, onlinePayment: value })}
+          disabled={!isOwner || draft.paymentGateway === "none"}
+          hint={
+            draft.paymentGateway === "none"
+              ? "Choisissez d’abord un agrégateur."
+              : "Les commandes de démonstration ne déclenchent jamais de paiement réel."
+          }
+        />
       </div>
 
       <div className="card space-y-3 p-5">

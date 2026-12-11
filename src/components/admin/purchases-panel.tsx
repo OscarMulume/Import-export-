@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import type { Product } from "@/lib/catalogue";
 import { formatUsd } from "@/lib/money";
 import {
+  emptyShipping,
+  isTransportMode,
   isPurchaseEditable,
   landedCosts,
   marginFor,
@@ -11,16 +13,21 @@ import {
   priceForMargin,
   purchaseStatusLabel,
   purchaseTotals,
+  TRANSPORT_MODES,
+  transportModeLabel,
   validatePurchase,
   type Purchase,
   type PurchaseDraft,
   type PurchaseLine,
+  type PurchaseShipping,
   type PurchaseStatus,
+  type Supplier,
 } from "@/lib/purchases";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback, Field } from "./fields";
 
 const NEW_ITEM = "__nouveau__";
+const OTHER_SUPPLIER = "__autre__";
 
 function today(): string {
   const now = new Date();
@@ -31,6 +38,8 @@ function today(): string {
 function emptyDraft(): PurchaseDraft {
   return {
     supplier: "",
+    supplierId: null,
+    shipping: emptyShipping(),
     orderedOn: today(),
     shippingUsd: 0,
     customsUsd: 0,
@@ -44,6 +53,8 @@ function toDraft(purchase: Purchase): PurchaseDraft {
   return {
     reference: purchase.reference,
     supplier: purchase.supplier,
+    supplierId: purchase.supplierId ?? null,
+    shipping: { ...emptyShipping(), ...purchase.shipping },
     orderedOn: purchase.orderedOn,
     shippingUsd: purchase.shippingUsd,
     customsUsd: purchase.customsUsd,
@@ -111,12 +122,29 @@ function CostTable({ purchase, products }: { purchase: PurchaseDraft; products: 
   );
 }
 
+/** Une ligne lisible sur le transport et la douane, ou null si rien n'est renseigné. */
+export function shippingSummary(shipping: PurchaseShipping | undefined): string | null {
+  if (!shipping) return null;
+  const parts = [
+    shipping.mode ? transportModeLabel(shipping.mode) : "",
+    shipping.forwarder ? `transitaire ${shipping.forwarder}` : "",
+    shipping.trackingNumber ? `suivi ${shipping.trackingNumber}` : "",
+    shipping.shippedOn ? `parti le ${shipping.shippedOn}` : "",
+    shipping.expectedOn ? `arrivée prévue le ${shipping.expectedOn}` : "",
+    shipping.customsDeclaration ? `déclaration ${shipping.customsDeclaration}` : "",
+    shipping.customsAgent ? `déclarant ${shipping.customsAgent}` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function PurchaseForm({
   initial,
+  suppliers,
   onSaved,
   onCancel,
 }: {
   initial: PurchaseDraft;
+  suppliers: Supplier[];
   onSaved: (purchase: Purchase) => void;
   onCancel: () => void;
 }) {
@@ -126,6 +154,21 @@ function PurchaseForm({
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const totals = purchaseTotals(draft);
+  const shipping = draft.shipping ?? emptyShipping();
+  const choices = suppliers.filter((s) => s.active || s.id === draft.supplierId);
+
+  function updateShipping(patch: Partial<PurchaseShipping>) {
+    setDraft({ ...draft, shipping: { ...shipping, ...patch } });
+  }
+
+  function pickSupplier(value: string) {
+    if (value === OTHER_SUPPLIER) {
+      setDraft({ ...draft, supplierId: null });
+      return;
+    }
+    const supplier = suppliers.find((s) => s.id === value);
+    setDraft({ ...draft, supplierId: value, supplier: supplier?.name ?? draft.supplier });
+  }
 
   function updateLine(index: number, patch: Partial<PurchaseLine>) {
     setDraft({ ...draft, lines: draft.lines.map((line, i) => (i === index ? { ...line, ...patch } : line)) });
@@ -162,16 +205,36 @@ function PurchaseForm({
       <h3 className="font-semibold">{draft.reference ? `Modifier ${draft.reference}` : "Nouvel achat"}</h3>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Field id={`${prefix}-fournisseur`} label="Fournisseur" hint="Nom de la société ou du vendeur (Alibaba, 1688, WeChat…).">
-          <input
-            id={`${prefix}-fournisseur`}
-            value={draft.supplier}
-            onChange={(event) => setDraft({ ...draft, supplier: event.target.value })}
-            className={adminInput}
-            maxLength={120}
-            required
-          />
-        </Field>
+        {choices.length > 0 ? (
+          <Field id={`${prefix}-fiche`} label="Fiche fournisseur" hint="Les fiches se créent dans l’onglet « Fournisseurs ».">
+            <select
+              id={`${prefix}-fiche`}
+              value={draft.supplierId ?? OTHER_SUPPLIER}
+              onChange={(event) => pickSupplier(event.target.value)}
+              className={adminInput}
+            >
+              <option value={OTHER_SUPPLIER}>Autre fournisseur (saisir le nom)</option>
+              {choices.map((supplier) => (
+                <option key={supplier.id} value={supplier.id}>
+                  {supplier.name}
+                  {supplier.city ? ` (${supplier.city})` : ""}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        {draft.supplierId ? null : (
+          <Field id={`${prefix}-fournisseur`} label="Fournisseur" hint="Nom de la société ou du vendeur (Alibaba, 1688, WeChat…).">
+            <input
+              id={`${prefix}-fournisseur`}
+              value={draft.supplier}
+              onChange={(event) => setDraft({ ...draft, supplier: event.target.value })}
+              className={adminInput}
+              maxLength={120}
+              required
+            />
+          </Field>
+        )}
         <Field id={`${prefix}-date`} label="Date de commande">
           <input
             id={`${prefix}-date`}
@@ -280,7 +343,84 @@ function PurchaseForm({
         ))}
       </div>
 
-      <Field id={`${prefix}-notes`} label="Notes" hint="Numéro de proforma, transitaire, numéro de suivi…">
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium">Transport et douane</legend>
+        <div className="grid gap-4 md:grid-cols-3">
+          <Field id={`${prefix}-mode`} label="Mode de transport">
+            <select
+              id={`${prefix}-mode`}
+              value={shipping.mode ?? ""}
+              onChange={(event) =>
+                updateShipping({ mode: isTransportMode(event.target.value) ? event.target.value : null })
+              }
+              className={adminInput}
+            >
+              <option value="">Pas encore choisi</option>
+              {TRANSPORT_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {transportModeLabel(mode)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field id={`${prefix}-transitaire`} label="Transitaire ou groupeur">
+            <input
+              id={`${prefix}-transitaire`}
+              value={shipping.forwarder}
+              onChange={(event) => updateShipping({ forwarder: event.target.value })}
+              className={adminInput}
+              maxLength={120}
+            />
+          </Field>
+          <Field id={`${prefix}-suivi`} label="Numéro de suivi" hint="Conteneur, connaissement, lettre de transport aérien…">
+            <input
+              id={`${prefix}-suivi`}
+              value={shipping.trackingNumber}
+              onChange={(event) => updateShipping({ trackingNumber: event.target.value })}
+              className={adminInput}
+              maxLength={120}
+            />
+          </Field>
+          <Field id={`${prefix}-depart`} label="Date d’expédition">
+            <input
+              id={`${prefix}-depart`}
+              type="date"
+              value={shipping.shippedOn}
+              onChange={(event) => updateShipping({ shippedOn: event.target.value })}
+              className={adminInput}
+            />
+          </Field>
+          <Field id={`${prefix}-arrivee`} label="Arrivée prévue">
+            <input
+              id={`${prefix}-arrivee`}
+              type="date"
+              value={shipping.expectedOn}
+              onChange={(event) => updateShipping({ expectedOn: event.target.value })}
+              className={adminInput}
+            />
+          </Field>
+          <Field id={`${prefix}-declaration`} label="Numéro de déclaration en douane">
+            <input
+              id={`${prefix}-declaration`}
+              value={shipping.customsDeclaration}
+              onChange={(event) => updateShipping({ customsDeclaration: event.target.value })}
+              className={adminInput}
+              maxLength={120}
+            />
+          </Field>
+          <Field id={`${prefix}-declarant`} label="Déclarant en douane (agence)">
+            <input
+              id={`${prefix}-declarant`}
+              value={shipping.customsAgent}
+              onChange={(event) => updateShipping({ customsAgent: event.target.value })}
+              className={adminInput}
+              maxLength={120}
+            />
+          </Field>
+        </div>
+      </fieldset>
+
+      <Field id={`${prefix}-notes`} label="Notes" hint="Numéro de proforma, conditions, remarques…">
         <textarea
           id={`${prefix}-notes`}
           value={draft.notes}
@@ -377,7 +517,10 @@ function PurchaseCard({
           {formatUsd(purchase.customsUsd)} · autres {formatUsd(purchase.otherUsd)}
           {purchase.notes ? ` · ${purchase.notes}` : ""}
         </p>
-        {purchase.status === "shipped" && linked < totals.units ? (
+        {shippingSummary(purchase.shipping) ? (
+          <p className="text-xs text-muted">{shippingSummary(purchase.shipping)}</p>
+        ) : null}
+        {(purchase.status === "shipped" || purchase.status === "customs") && linked < totals.units ? (
           <p className="text-xs text-muted">
             Les articles « pas encore au catalogue » n’entrent pas en stock : créez d’abord le produit, puis liez-le à
             l’achat.
@@ -426,7 +569,7 @@ const GUIDE = [
   },
   {
     title: "Préparer le dédouanement",
-    text: "Facture commerciale, liste de colisage et document de transport. Renseignez ici les frais réellement payés.",
+    text: "Facture commerciale, liste de colisage et document de transport. Passez l’achat à « À la douane » à l’arrivée au port ou à l’aéroport, et renseignez les frais réellement payés.",
   },
   {
     title: "Compter à l’arrivée",
@@ -440,10 +583,13 @@ export function PurchasesPanel() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<PurchaseDraft | null>(null);
   const [formKey, setFormKey] = useState(0);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
 
   const load = useCallback(async () => {
     try {
-      setPurchases(await backend().listPurchases());
+      const [list, known] = await Promise.all([backend().listPurchases(), backend().listSuppliers()]);
+      setPurchases(list);
+      setSuppliers(known);
       setError(null);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -492,6 +638,7 @@ export function PurchasesPanel() {
         <PurchaseForm
           key={formKey}
           initial={editing}
+          suppliers={suppliers}
           onSaved={(purchase) => {
             upsert(purchase);
             setEditing(null);

@@ -1,19 +1,46 @@
 -- =============================================================================
 -- Import-Export — achats auprès du fournisseur (Chine)
 -- -----------------------------------------------------------------------------
--- Un achat suit les étapes : brouillon → commandé → payé → en transit → arrivé.
--- À l'arrivée, chaque ligne liée à un produit du catalogue entre en stock, une
+-- Un achat suit les étapes : brouillon → commandé → payé → en transit → à la douane
+-- → arrivé. Chaque achat peut être lié à une fiche fournisseur et porte le suivi du
+-- transport (mode, transitaire, numéro de suivi, dates) et de la douane. À l'arrivée, chaque ligne liée à un produit du catalogue entre en stock, une
 -- seule fois, avec un mouvement de stock tracé. Les achats ne sont visibles que
 -- par l'administrateur : prix d'achat et marges ne sont jamais publics.
 -- Les écritures passent uniquement par les fonctions ci-dessous.
 -- =============================================================================
+
+create table if not exists public.ie_suppliers (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(name) between 2 and 120),
+  country text not null default 'Chine' check (char_length(country) between 2 and 60),
+  city text not null default '' check (char_length(city) <= 60),
+  contact_name text not null default '' check (char_length(contact_name) <= 120),
+  phone text not null default '' check (char_length(phone) <= 40),
+  wechat text not null default '' check (char_length(wechat) <= 60),
+  email text not null default '' check (email = '' or email ~ '^[^\s@]+@[^\s@]+\.[^\s@]+$'),
+  website text not null default '' check (website = '' or website ~ '^https?://'),
+  products text not null default '' check (char_length(products) <= 300),
+  payment_terms text not null default '' check (char_length(payment_terms) <= 300),
+  notes text not null default '' check (char_length(notes) <= 1000),
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 
 create table if not exists public.ie_purchases (
   id uuid primary key default gen_random_uuid(),
   reference text not null unique,
   supplier text not null check (char_length(supplier) between 2 and 120),
   ordered_on date not null,
-  status text not null default 'draft' check (status in ('draft', 'ordered', 'paid', 'shipped', 'received', 'cancelled')),
+  supplier_id uuid references public.ie_suppliers(id) on delete set null,
+  status text not null default 'draft' check (status in ('draft', 'ordered', 'paid', 'shipped', 'customs', 'received', 'cancelled')),
+  transport_mode text check (transport_mode is null or transport_mode in ('sea', 'air', 'express', 'road')),
+  forwarder text not null default '' check (char_length(forwarder) <= 120),
+  tracking_number text not null default '' check (char_length(tracking_number) <= 120),
+  shipped_on date,
+  expected_on date,
+  customs_declaration text not null default '' check (char_length(customs_declaration) <= 120),
+  customs_agent text not null default '' check (char_length(customs_agent) <= 120),
   shipping_usd numeric(12,2) not null default 0 check (shipping_usd >= 0),
   customs_usd numeric(12,2) not null default 0 check (customs_usd >= 0),
   other_usd numeric(12,2) not null default 0 check (other_usd >= 0),
@@ -44,6 +71,10 @@ alter table public.ie_stock_movements drop constraint if exists ie_stock_movemen
 alter table public.ie_stock_movements add constraint ie_stock_movements_reason_check
   check (reason in ('order', 'cancel', 'restock', 'correction', 'purchase'));
 
+drop trigger if exists ie_suppliers_touch on public.ie_suppliers;
+create trigger ie_suppliers_touch before update on public.ie_suppliers
+  for each row execute function public.ie_touch_updated_at();
+
 drop trigger if exists ie_purchases_touch on public.ie_purchases;
 create trigger ie_purchases_touch before update on public.ie_purchases
   for each row execute function public.ie_touch_updated_at();
@@ -58,6 +89,14 @@ as $$
   select jsonb_build_object(
     'reference', p.reference,
     'supplier', p.supplier,
+    'supplierId', p.supplier_id,
+    'transportMode', p.transport_mode,
+    'forwarder', p.forwarder,
+    'trackingNumber', p.tracking_number,
+    'shippedOn', to_char(p.shipped_on, 'YYYY-MM-DD'),
+    'expectedOn', to_char(p.expected_on, 'YYYY-MM-DD'),
+    'customsDeclaration', p.customs_declaration,
+    'customsAgent', p.customs_agent,
     'orderedOn', to_char(p.ordered_on, 'YYYY-MM-DD'),
     'status', p.status,
     'shippingUsd', p.shipping_usd,
@@ -81,8 +120,10 @@ as $$
 $$;
 
 -- Créer ou modifier un achat (tant qu'il n'est ni arrivé ni annulé).
--- p : {reference?, supplier, orderedOn, shippingUsd, customsUsd, otherUsd, notes,
---      lines: [{productId?, label, quantity, unitCostUsd}]}
+-- p : {reference?, supplierId?, supplier, orderedOn, shippingUsd, customsUsd, otherUsd,
+--      notes, transportMode?, forwarder?, trackingNumber?, shippedOn?, expectedOn?,
+--      customsDeclaration?, customsAgent?, lines: [{productId?, label, quantity, unitCostUsd}]}
+-- Avec supplierId, le nom du fournisseur est repris de sa fiche.
 create or replace function public.ie_save_purchase(p jsonb)
 returns jsonb
 language plpgsql
@@ -96,9 +137,18 @@ declare
   v_line jsonb;
   v_product_id uuid;
   v_attempt integer := 0;
+  v_supplier_id uuid := nullif(p ->> 'supplierId', '')::uuid;
+  v_supplier text := btrim(coalesce(p ->> 'supplier', ''));
+  v_mode text := nullif(btrim(coalesce(p ->> 'transportMode', '')), '');
 begin
   if not public.ie_is_admin() then
     raise exception 'FORBIDDEN' using errcode = '42501';
+  end if;
+  if v_supplier_id is not null then
+    select s.name into v_supplier from public.ie_suppliers s where s.id = v_supplier_id;
+    if v_supplier is null then
+      raise exception 'SUPPLIER_NOT_FOUND' using errcode = '22023';
+    end if;
   end if;
   if jsonb_typeof(p -> 'lines') <> 'array' or jsonb_array_length(p -> 'lines') = 0 then
     raise exception 'EMPTY_PURCHASE' using errcode = '22023';
@@ -116,7 +166,8 @@ begin
       raise exception 'PURCHASE_LOCKED' using errcode = '22023';
     end if;
     update public.ie_purchases set
-      supplier = btrim(p ->> 'supplier'),
+      supplier = v_supplier,
+      supplier_id = v_supplier_id,
       ordered_on = (p ->> 'orderedOn')::date,
       shipping_usd = coalesce((p ->> 'shippingUsd')::numeric, 0),
       customs_usd = coalesce((p ->> 'customsUsd')::numeric, 0),
@@ -134,10 +185,11 @@ begin
         raise exception 'REFERENCE_COLLISION';
       end if;
     end loop;
-    insert into public.ie_purchases (reference, supplier, ordered_on, shipping_usd, customs_usd, other_usd, notes, created_by)
+    insert into public.ie_purchases (reference, supplier, supplier_id, ordered_on, shipping_usd, customs_usd, other_usd, notes, created_by)
     values (
       v_reference,
-      btrim(p ->> 'supplier'),
+      v_supplier,
+      v_supplier_id,
       (p ->> 'orderedOn')::date,
       coalesce((p ->> 'shippingUsd')::numeric, 0),
       coalesce((p ->> 'customsUsd')::numeric, 0),
@@ -147,6 +199,17 @@ begin
     )
     returning id into v_id;
   end if;
+
+  -- Transport et douane : modifiables tant que l'achat n'est ni arrivé ni annulé.
+  update public.ie_purchases set
+    transport_mode = v_mode,
+    forwarder = btrim(coalesce(p ->> 'forwarder', '')),
+    tracking_number = btrim(coalesce(p ->> 'trackingNumber', '')),
+    shipped_on = nullif(p ->> 'shippedOn', '')::date,
+    expected_on = nullif(p ->> 'expectedOn', '')::date,
+    customs_declaration = btrim(coalesce(p ->> 'customsDeclaration', '')),
+    customs_agent = btrim(coalesce(p ->> 'customsAgent', ''))
+  where id = v_id;
 
   for v_line in select e from jsonb_array_elements(p -> 'lines') e
   loop
@@ -177,12 +240,12 @@ set search_path = ''
 as $$
 declare
   v_purchase public.ie_purchases;
-  v_flow text[] := array['draft', 'ordered', 'paid', 'shipped', 'received'];
+  v_flow text[] := array['draft', 'ordered', 'paid', 'shipped', 'customs', 'received'];
 begin
   if not public.ie_is_admin() then
     raise exception 'FORBIDDEN' using errcode = '42501';
   end if;
-  if p_status not in ('draft', 'ordered', 'paid', 'shipped', 'received', 'cancelled') then
+  if p_status not in ('draft', 'ordered', 'paid', 'shipped', 'customs', 'received', 'cancelled') then
     raise exception 'INVALID_STATUS' using errcode = '22023';
   end if;
 
@@ -225,6 +288,71 @@ begin
 end;
 $$;
 
+-- Créer ou modifier une fiche fournisseur. Pas de suppression : on la désactive.
+-- p : {id?, name, country, city, contactName, phone, wechat, email, website,
+--      products, paymentTerms, notes, active}
+create or replace function public.ie_save_supplier(p jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := nullif(p ->> 'id', '')::uuid;
+  v_row public.ie_suppliers;
+begin
+  if not public.ie_is_admin() then
+    raise exception 'FORBIDDEN' using errcode = '42501';
+  end if;
+  if v_id is not null then
+    update public.ie_suppliers set
+      name = btrim(coalesce(p ->> 'name', '')),
+      country = btrim(coalesce(nullif(p ->> 'country', ''), 'Chine')),
+      city = btrim(coalesce(p ->> 'city', '')),
+      contact_name = btrim(coalesce(p ->> 'contactName', '')),
+      phone = btrim(coalesce(p ->> 'phone', '')),
+      wechat = btrim(coalesce(p ->> 'wechat', '')),
+      email = lower(btrim(coalesce(p ->> 'email', ''))),
+      website = btrim(coalesce(p ->> 'website', '')),
+      products = btrim(coalesce(p ->> 'products', '')),
+      payment_terms = btrim(coalesce(p ->> 'paymentTerms', '')),
+      notes = btrim(coalesce(p ->> 'notes', '')),
+      active = coalesce((p ->> 'active')::boolean, true)
+    where id = v_id
+    returning * into v_row;
+    if v_row.id is null then
+      raise exception 'SUPPLIER_NOT_FOUND' using errcode = '22023';
+    end if;
+    -- Le nom affiché des achats en cours suit la fiche.
+    update public.ie_purchases set supplier = v_row.name
+    where supplier_id = v_row.id and status not in ('received', 'cancelled');
+  else
+    insert into public.ie_suppliers (name, country, city, contact_name, phone, wechat, email, website,
+      products, payment_terms, notes, active)
+    values (
+      btrim(coalesce(p ->> 'name', '')),
+      btrim(coalesce(nullif(p ->> 'country', ''), 'Chine')),
+      btrim(coalesce(p ->> 'city', '')),
+      btrim(coalesce(p ->> 'contactName', '')),
+      btrim(coalesce(p ->> 'phone', '')),
+      btrim(coalesce(p ->> 'wechat', '')),
+      lower(btrim(coalesce(p ->> 'email', ''))),
+      btrim(coalesce(p ->> 'website', '')),
+      btrim(coalesce(p ->> 'products', '')),
+      btrim(coalesce(p ->> 'paymentTerms', '')),
+      btrim(coalesce(p ->> 'notes', '')),
+      coalesce((p ->> 'active')::boolean, true)
+    )
+    returning * into v_row;
+  end if;
+  return to_jsonb(v_row);
+end;
+$$;
+
+alter table public.ie_suppliers enable row level security;
+drop policy if exists ie_suppliers_admin on public.ie_suppliers;
+create policy ie_suppliers_admin on public.ie_suppliers for select to authenticated using (public.ie_is_admin());
+
 alter table public.ie_purchases enable row level security;
 alter table public.ie_purchase_items enable row level security;
 
@@ -233,9 +361,10 @@ create policy ie_purchases_admin on public.ie_purchases for select to authentica
 drop policy if exists ie_purchase_items_admin on public.ie_purchase_items;
 create policy ie_purchase_items_admin on public.ie_purchase_items for select to authenticated using (public.ie_is_admin());
 
-revoke all on public.ie_purchases, public.ie_purchase_items from anon, authenticated;
-grant select on public.ie_purchases, public.ie_purchase_items to authenticated;
+revoke all on public.ie_suppliers, public.ie_purchases, public.ie_purchase_items from anon, authenticated;
+grant select on public.ie_suppliers, public.ie_purchases, public.ie_purchase_items to authenticated;
 
 revoke execute on function public.ie_purchase_json(uuid), public.ie_save_purchase(jsonb),
-  public.ie_set_purchase_status(text, text) from public, anon, authenticated;
-grant execute on function public.ie_save_purchase(jsonb), public.ie_set_purchase_status(text, text) to authenticated;
+  public.ie_set_purchase_status(text, text), public.ie_save_supplier(jsonb) from public, anon, authenticated;
+grant execute on function public.ie_save_purchase(jsonb), public.ie_set_purchase_status(text, text),
+  public.ie_save_supplier(jsonb) to authenticated;

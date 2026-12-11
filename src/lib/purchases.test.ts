@@ -11,7 +11,11 @@ import {
   nextPurchaseStatuses,
   priceForMargin,
   purchaseTotals,
+  emptyShipping,
+  emptySupplier,
+  supplierStats,
   validatePurchase,
+  validateSupplier,
   type Purchase,
   type PurchaseDraft,
 } from "./purchases";
@@ -68,8 +72,9 @@ describe("achats fournisseur", () => {
   });
 
   it("ne revient jamais en arrière et fige un achat arrivé ou annulé", () => {
-    expect(nextPurchaseStatuses("draft")).toEqual(["ordered", "paid", "shipped", "received", "cancelled"]);
-    expect(nextPurchaseStatuses("shipped")).toEqual(["received", "cancelled"]);
+    expect(nextPurchaseStatuses("draft")).toEqual(["ordered", "paid", "shipped", "customs", "received", "cancelled"]);
+    expect(nextPurchaseStatuses("shipped")).toEqual(["customs", "received", "cancelled"]);
+    expect(nextPurchaseStatuses("customs")).toEqual(["received", "cancelled"]);
     expect(nextPurchaseStatuses("received")).toEqual([]);
     expect(nextPurchaseStatuses("cancelled")).toEqual([]);
   });
@@ -120,5 +125,56 @@ describe("résumé de l'administration", () => {
     expect(summary.lowStock).toHaveLength(1);
     expect(summary.inTransitUsd).toBe(150);
     expect(summary.openPurchases).toBe(1);
+  });
+});
+
+describe("fournisseurs, transport et douane", () => {
+  it("valide une fiche fournisseur", () => {
+    expect(validateSupplier({ ...emptySupplier(), name: "Atelier Guangzhou" })).toEqual([]);
+    const errors = validateSupplier({
+      ...emptySupplier(),
+      name: "x",
+      country: "",
+      email: "pas-une-adresse",
+      website: "atelier.example",
+    });
+    expect(errors).toHaveLength(4);
+  });
+
+  it("compte les achats d’un fournisseur sans les achats annulés", () => {
+    const purchases: Purchase[] = [
+      { ...base, reference: "A", supplierId: "f1", status: "received", orderedOn: "2026-10-01" },
+      { ...base, reference: "B", supplierId: "f1", status: "customs", orderedOn: "2026-11-20" },
+      { ...base, reference: "C", supplierId: "f1", status: "cancelled", orderedOn: "2026-12-01" },
+      { ...base, reference: "D", supplierId: "f2", status: "ordered", orderedOn: "2026-12-02" },
+    ];
+    const stats = supplierStats({ id: "f1" }, purchases);
+    expect(stats.purchases).toBe(2);
+    expect(stats.openPurchases).toBe(1);
+    expect(stats.lastOrderedOn).toBe("2026-11-20");
+    expect(stats.totalUsd).toBe(2 * purchaseTotals(base).totalUsd);
+  });
+
+  it("refuse une arrivée prévue avant le départ", () => {
+    const draft: PurchaseDraft = {
+      ...base,
+      shipping: { ...emptyShipping(), mode: "sea", shippedOn: "2026-12-10", expectedOn: "2026-12-01" },
+    };
+    expect(validatePurchase(draft).length).toBeGreaterThan(0);
+    expect(
+      validatePurchase({ ...draft, shipping: { ...draft.shipping!, expectedOn: "2027-01-20" } }),
+    ).toEqual([]);
+  });
+
+  it("annonce les marchandises attendues sous 14 jours, douane comprise", () => {
+    const purchases: Purchase[] = [
+      { ...base, reference: "A", status: "customs", shipping: { ...emptyShipping(), expectedOn: "2026-12-15" } },
+      { ...base, reference: "B", status: "shipped", shipping: { ...emptyShipping(), expectedOn: "2026-12-12" } },
+      { ...base, reference: "C", status: "shipped", shipping: { ...emptyShipping(), expectedOn: "2027-02-01" } },
+      { ...base, reference: "D", status: "received", shipping: { ...emptyShipping(), expectedOn: "2026-12-12" } },
+    ];
+    const summary = dashboardSummary([], [], purchases, "2026-12-11");
+    expect(summary.arrivingSoon.map((p) => p.reference)).toEqual(["B", "A"]);
+    expect(summary.openPurchases).toBe(3);
   });
 });

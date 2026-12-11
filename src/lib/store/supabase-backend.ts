@@ -4,22 +4,30 @@ import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import {
   isPurchaseStatus,
+  isTransportMode,
   validatePurchase,
+  validateSupplier,
   type Purchase,
   type PurchaseDraft,
   type PurchaseStatus,
+  type Supplier,
+  type SupplierDraft,
 } from "../purchases";
 import { isCategorySlug } from "../site";
 import { defaultSettings } from "./defaults";
 import {
   StoreError,
+  type AdminRole,
+  type AdminSession,
   type DeliveryZone,
+  type PaymentGatewayId,
   type PlaceOrderInput,
   type ProductDraft,
   type StockReason,
   type StoreBackend,
   type StoreSettings,
   type StoreSnapshot,
+  type TeamMember,
 } from "./types";
 
 export const PRODUCT_IMAGES_BUCKET = "ie-produits";
@@ -80,7 +88,43 @@ export function mapSettingsRow(row: Row | null): StoreSettings {
       afrimoney: str(row.afrimoney_number) || defaults.mobileMoney.afrimoney,
     },
     exchangeRateCdf: num(row.exchange_rate_cdf),
+    onlinePayment: row.online_payment === true,
+    paymentGateway: isGatewayId(row.payment_gateway) ? row.payment_gateway : "none",
   };
+}
+
+function isGatewayId(value: unknown): value is PaymentGatewayId {
+  return value === "none" || value === "pawapay" || value === "flexpay";
+}
+
+export function mapSupplierRow(value: unknown): Supplier {
+  const r = (value && typeof value === "object" ? value : {}) as Row;
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    country: str(r.country) || "Chine",
+    city: str(r.city),
+    contactName: str(r.contact_name),
+    phone: str(r.phone),
+    wechat: str(r.wechat),
+    email: str(r.email),
+    website: str(r.website),
+    products: str(r.products),
+    paymentTerms: str(r.payment_terms),
+    notes: str(r.notes),
+    active: r.active !== false,
+  };
+}
+
+export function mapTeam(value: unknown): TeamMember[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((m): m is Row => Boolean(m) && typeof m === "object")
+    .map((m) => ({
+      email: str(m.email),
+      role: (m.role === "owner" ? "owner" : "admin") as AdminRole,
+      confirmed: m.confirmed === true,
+    }));
 }
 
 function money(value: unknown): { usd: number; cdf: number } {
@@ -176,6 +220,16 @@ export function mapPurchaseJson(value: unknown): Purchase {
     notes: str(v.notes),
     createdAt: str(v.createdAt),
     receivedAt: v.receivedAt ? str(v.receivedAt) : null,
+    supplierId: v.supplierId ? str(v.supplierId) : null,
+    shipping: {
+      mode: isTransportMode(v.transportMode) ? v.transportMode : null,
+      forwarder: str(v.forwarder),
+      trackingNumber: str(v.trackingNumber),
+      shippedOn: str(v.shippedOn).slice(0, 10),
+      expectedOn: str(v.expectedOn).slice(0, 10),
+      customsDeclaration: str(v.customsDeclaration),
+      customsAgent: str(v.customsAgent),
+    },
     lines: lines.map((raw) => {
       const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
       return {
@@ -201,6 +255,14 @@ export function mapPurchaseRow(row: Record<string, unknown>): Purchase {
     notes: row.notes,
     createdAt: row.created_at,
     receivedAt: row.received_at,
+    supplierId: row.supplier_id,
+    transportMode: row.transport_mode,
+    forwarder: row.forwarder,
+    trackingNumber: row.tracking_number,
+    shippedOn: row.shipped_on,
+    expectedOn: row.expected_on,
+    customsDeclaration: row.customs_declaration,
+    customsAgent: row.customs_agent,
     lines: [...items]
       .sort((a, b) => num(a.id) - num(b.id))
       .map((i) => ({
@@ -233,6 +295,8 @@ export function toStoreError(error: unknown): StoreError {
   if (message.includes("TOO_MANY_ORDERS"))
     return new StoreError("TOO_MANY_ORDERS", "Trop de commandes avec ce numéro. Réessayez dans une heure.");
   if (message.includes("EMPTY_CART")) return new StoreError("EMPTY_CART", "Le panier est vide.");
+  if (message.includes("INVALID_EMAIL") && !message.includes("INVALID_EMAIL_ADDRESS"))
+    return new StoreError("INVALID_CUSTOMER", "Cette adresse e-mail n’est pas valide.");
   if (/INVALID_(NAME|PHONE|EMAIL|ADDRESS|NOTES)/.test(message))
     return new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
   if (message.includes("ORDER_NOT_UPDATABLE") || message.includes("ORDER_NOT_FOUND"))
@@ -243,6 +307,13 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("UNKNOWN", "Un achat ne peut pas revenir à une étape précédente.");
   if (message.includes("EMPTY_PURCHASE")) return new StoreError("UNKNOWN", "Ajoutez au moins un article.");
   if (message.includes("PURCHASE_NOT_FOUND")) return new StoreError("NOT_FOUND", "Achat introuvable.");
+  if (message.includes("OWNER_ONLY"))
+    return new StoreError("FORBIDDEN", "Seul le propriétaire de la boutique peut régler le paiement en ligne.");
+  if (message.includes("GATEWAY_REQUIRED"))
+    return new StoreError("UNKNOWN", "Choisissez d’abord l’agrégateur de paiement.");
+  if (message.includes("CANNOT_REMOVE_OWNER"))
+    return new StoreError("UNKNOWN", "Le propriétaire ne peut pas être retiré de l’équipe.");
+  if (message.includes("SUPPLIER_NOT_FOUND")) return new StoreError("NOT_FOUND", "Fournisseur introuvable.");
   if (message.includes("FORBIDDEN") || /permission denied|row-level security/i.test(message))
     return new StoreError("FORBIDDEN", "Accès réservé à l’administrateur de la boutique.");
   if (/Failed to fetch|NetworkError|network/i.test(message))
@@ -263,6 +334,23 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     const { data, error } = await client.rpc(name, args);
     if (error) throw toStoreError(error);
     return data as T;
+  }
+
+  function returnUrl(): string | undefined {
+    if (typeof window === "undefined") return undefined;
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  /** Session de l'équipe : rôle lu en base, qui exige une adresse confirmée. */
+  async function sessionFor(
+    user: { email?: string | null; email_confirmed_at?: string | null } | null,
+  ): Promise<AdminSession | null> {
+    const email = user?.email;
+    if (!email) return null;
+    const emailConfirmed = Boolean(user?.email_confirmed_at);
+    const role = emailConfirmed ? await rpc<string | null>("ie_admin_role", {}) : null;
+    const known: AdminRole | null = role === "owner" || role === "admin" ? role : null;
+    return { email, isAdmin: known !== null, role: known, emailConfirmed };
   }
 
   const backend: StoreBackend = {
@@ -310,27 +398,39 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async getSession() {
       const { data } = await client.auth.getSession();
-      const email = data.session?.user.email;
-      if (!email) return null;
-      const isAdmin = await rpc<boolean>("ie_is_admin", {});
-      return { email, isAdmin: isAdmin === true };
+      return sessionFor(data.session?.user ?? null);
     },
 
     async signIn(email, password) {
       const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password });
       if (error) throw toStoreError(error);
-      const isAdmin = await rpc<boolean>("ie_is_admin", {});
-      return { email: data.user?.email ?? email, isAdmin: isAdmin === true };
+      return (await sessionFor(data.user)) ?? { email, isAdmin: false, role: null, emailConfirmed: false };
     },
 
     async signUp(email, password) {
       const { data, error } = await client.auth.signUp({
         email: email.trim(),
         password,
-        options: { emailRedirectTo: typeof window !== "undefined" ? window.location.href : undefined },
+        options: { emailRedirectTo: returnUrl() },
       });
       if (error) throw toStoreError(error);
       return { needsConfirmation: !data.session };
+    },
+
+    async signInWithGoogle() {
+      const { error } = await client.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: returnUrl(), queryParams: { prompt: "select_account" } },
+      });
+      if (error) throw toStoreError(error);
+    },
+
+    async sendSignInLink(email) {
+      const { error } = await client.auth.signInWithOtp({
+        email: email.trim(),
+        options: { emailRedirectTo: returnUrl() },
+      });
+      if (error) throw toStoreError(error);
     },
 
     async signOut() {
@@ -437,6 +537,8 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           orange_number: settings.mobileMoney.orange.trim(),
           afrimoney_number: settings.mobileMoney.afrimoney.trim(),
           exchange_rate_cdf: settings.exchangeRateCdf,
+          online_payment: settings.onlinePayment,
+          payment_gateway: settings.paymentGateway,
         })
         .eq("id", 1)
         .select()
@@ -468,6 +570,14 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
             customsUsd: draft.customsUsd,
             otherUsd: draft.otherUsd,
             notes: draft.notes.trim(),
+            supplierId: draft.supplierId || null,
+            transportMode: draft.shipping?.mode ?? null,
+            forwarder: draft.shipping?.forwarder.trim() ?? "",
+            trackingNumber: draft.shipping?.trackingNumber.trim() ?? "",
+            shippedOn: draft.shipping?.shippedOn || null,
+            expectedOn: draft.shipping?.expectedOn || null,
+            customsDeclaration: draft.shipping?.customsDeclaration.trim() ?? "",
+            customsAgent: draft.shipping?.customsAgent.trim() ?? "",
             lines: draft.lines.map((l) => ({ ...l, label: l.label.trim() })),
           },
         }),
@@ -476,6 +586,30 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async setPurchaseStatus(reference: string, status: PurchaseStatus) {
       return mapPurchaseJson(await rpc<unknown>("ie_set_purchase_status", { p_reference: reference, p_status: status }));
+    },
+
+    async listSuppliers() {
+      const { data, error } = await client.from("ie_suppliers").select("*").order("name").limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapSupplierRow);
+    },
+
+    async saveSupplier(draft: SupplierDraft) {
+      const errors = validateSupplier(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      return mapSupplierRow(await rpc<unknown>("ie_save_supplier", { p: draft }));
+    },
+
+    async listTeam() {
+      return mapTeam(await rpc<unknown>("ie_list_admins", {}));
+    },
+
+    async addTeamMember(email: string) {
+      return mapTeam(await rpc<unknown>("ie_add_admin", { p_email: email.trim() }));
+    },
+
+    async removeTeamMember(email: string) {
+      return mapTeam(await rpc<unknown>("ie_remove_admin", { p_email: email }));
     },
   };
 

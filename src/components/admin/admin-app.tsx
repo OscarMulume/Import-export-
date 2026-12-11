@@ -9,19 +9,90 @@ import { OrdersPanel } from "./orders-panel";
 import { ProductsPanel } from "./products-panel";
 import { PurchasesPanel } from "./purchases-panel";
 import { SettingsPanel, ZonesPanel } from "./settings-panels";
+import { SuppliersPanel } from "./suppliers-panel";
+import { TeamPanel } from "./team-panel";
 
-type Tab = "resume" | "commandes" | "produits" | "achats" | "livraison" | "reglages";
+type Tab = "resume" | "commandes" | "produits" | "achats" | "fournisseurs" | "livraison" | "reglages" | "equipe";
 
-const TABS: { id: Tab; label: string }[] = [
+const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "resume", label: "Résumé" },
   { id: "commandes", label: "Commandes" },
   { id: "produits", label: "Produits et stock" },
   { id: "achats", label: "Achats en Chine" },
+  { id: "fournisseurs", label: "Fournisseurs" },
   { id: "livraison", label: "Livraison" },
   { id: "reglages", label: "Réglages" },
+  { id: "equipe", label: "Équipe", ownerOnly: true },
 ];
 
-function LoginForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void }) {
+function GoogleSignIn({ onError }: { onError: (message: string) => void }) {
+  const { backend } = useStore();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn-primary w-full"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await backend().signInWithGoogle();
+        } catch (cause) {
+          onError(errorMessage(cause));
+          setBusy(false);
+        }
+      }}
+    >
+      {busy ? "Ouverture de Google…" : "Continuer avec Google (Gmail)"}
+    </button>
+  );
+}
+
+function EmailLinkSignIn() {
+  const { backend } = useStore();
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await backend().sendSignInLink(email);
+      setNotice("Demande prise en compte. Si l’adresse est autorisée, un lien de connexion arrive par e-mail ; ouvrez-le sur cet appareil.");
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-3" aria-label="Connexion par lien e-mail">
+      <Field id="admin-lien-email" label="Recevoir un lien de connexion par e-mail">
+        <input
+          id="admin-lien-email"
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          className={adminInput}
+          required
+        />
+      </Field>
+      <Feedback message={error} tone="error" />
+      <Feedback message={notice} tone="ok" />
+      <button type="submit" className="btn btn-ghost w-full" disabled={busy}>
+        {busy ? "Envoi…" : "Recevoir le lien"}
+      </button>
+    </form>
+  );
+}
+
+function PasswordForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void }) {
   const { backend } = useStore();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -57,12 +128,7 @@ function LoginForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void
   }
 
   return (
-    <form onSubmit={handleSubmit} className="card mx-auto max-w-md space-y-4 p-6">
-      <h2 className="text-xl font-semibold">{creating ? "Créer le compte administrateur" : "Connexion"}</h2>
-      <p className="text-sm text-muted">
-        Réservé au gérant de la boutique. Seules les adresses autorisées dans la base ont accès aux
-        commandes.
-      </p>
+    <form onSubmit={handleSubmit} className="space-y-4" aria-label="Connexion par mot de passe">
       <Field id="admin-email" label="E-mail">
         <input
           id="admin-email"
@@ -104,6 +170,40 @@ function LoginForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void
   );
 }
 
+function LoginForm({ onSignedIn }: { onSignedIn: (session: AdminSession) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [withPassword, setWithPassword] = useState(false);
+  return (
+    <div className="card mx-auto max-w-md space-y-5 p-6">
+      <div className="space-y-1">
+        <h2 className="text-xl font-semibold">Connexion à l’administration</h2>
+        <p className="text-sm text-muted">
+          Réservé au propriétaire et à son équipe. Seules les adresses autorisées et confirmées par e-mail ont
+          accès aux commandes.
+        </p>
+      </div>
+      <GoogleSignIn onError={setError} />
+      <Feedback message={error} tone="error" />
+      <div className="border-t border-line pt-4">
+        <EmailLinkSignIn />
+      </div>
+      <div className="border-t border-line pt-4">
+        {withPassword ? (
+          <PasswordForm onSignedIn={onSignedIn} />
+        ) : (
+          <button
+            type="button"
+            className="w-full text-sm text-accent hover:underline"
+            onClick={() => setWithPassword(true)}
+          >
+            Se connecter avec un mot de passe
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AdminApp() {
   const { backend, mode } = useStore();
   const [session, setSession] = useState<AdminSession | null | undefined>(undefined);
@@ -141,13 +241,13 @@ export function AdminApp() {
     );
   }
 
-  if (!session.isAdmin) {
+  if (!session.emailConfirmed) {
     return (
       <div className="card mx-auto max-w-md space-y-3 p-6">
-        <h2 className="text-xl font-semibold">Accès non autorisé</h2>
+        <h2 className="text-xl font-semibold">Adresse e-mail à confirmer</h2>
         <p className="text-sm text-muted">
-          Vous êtes connecté avec {session.email}, mais cette adresse n’est pas encore autorisée à gérer la
-          boutique. L’autorisation s’ajoute dans la base (table des administrateurs).
+          Vous êtes connecté avec {session.email}. Ouvrez le lien de confirmation reçu à cette adresse, puis
+          reconnectez-vous. L’administration reste fermée tant que l’adresse n’est pas confirmée.
         </p>
         <button type="button" className="btn btn-ghost" onClick={() => void handleSignOut()}>
           Se déconnecter
@@ -156,13 +256,31 @@ export function AdminApp() {
     );
   }
 
+  if (!session.isAdmin) {
+    return (
+      <div className="card mx-auto max-w-md space-y-3 p-6">
+        <h2 className="text-xl font-semibold">Accès non autorisé</h2>
+        <p className="text-sm text-muted">
+          Vous êtes connecté avec {session.email}, mais cette adresse n’est pas autorisée à gérer la boutique.
+          Le propriétaire peut l’ajouter dans l’onglet Équipe.
+        </p>
+        <button type="button" className="btn btn-ghost" onClick={() => void handleSignOut()}>
+          Se déconnecter
+        </button>
+      </div>
+    );
+  }
+
+  const isOwner = session.role === "owner";
+  const tabs = TABS.filter((item) => !item.ownerOnly || isOwner);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted">
           {mode === "local"
             ? "Démonstration locale : vos changements restent dans ce navigateur."
-            : `Connecté : ${session.email}`}
+            : `Connecté : ${session.email} (${isOwner ? "propriétaire" : "administrateur"})`}
         </p>
         {mode === "supabase" ? (
           <button type="button" className="btn btn-ghost btn-compact" onClick={() => void handleSignOut()}>
@@ -172,7 +290,7 @@ export function AdminApp() {
       </div>
 
       <div role="tablist" aria-label="Sections de l’administration" className="flex flex-wrap gap-2">
-        {TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -197,8 +315,10 @@ export function AdminApp() {
         {tab === "commandes" ? <OrdersPanel /> : null}
         {tab === "produits" ? <ProductsPanel /> : null}
         {tab === "achats" ? <PurchasesPanel /> : null}
+        {tab === "fournisseurs" ? <SuppliersPanel /> : null}
         {tab === "livraison" ? <ZonesPanel /> : null}
-        {tab === "reglages" ? <SettingsPanel /> : null}
+        {tab === "reglages" ? <SettingsPanel isOwner={isOwner} /> : null}
+        {tab === "equipe" && isOwner ? <TeamPanel /> : null}
       </div>
     </div>
   );

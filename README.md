@@ -59,6 +59,12 @@ Puis renseigner `NEXT_PUBLIC_PAYMENT_VERIFY_URL`. Le schéma de commandes est da
 
 Opérateurs pris en charge (RDC uniquement) : M-Pesa, Airtel Money, Orange Money, Afrimoney.
 
+**Mobile money en ligne (coupé par défaut)** : fonction Edge `supabase/functions/mobile-money`, avec
+pawaPay (M-Pesa, Airtel Money, Orange Money) ou FlexPay (les mêmes plus Afrimoney). Le client saisit son
+numéro, confirme sur son téléphone, et la commande passe « payée » seulement après confirmation de
+l'opérateur pour le montant exact. Activation réservée au propriétaire dans `/admin > Réglages`, après
+ouverture d'un compte marchand. Détails : `supabase/functions/mobile-money/README.md`.
+
 ## Boutique : base de données, stock et administration
 
 Le schéma de la boutique est dans `supabase/migrations/` (tables préfixées `ie_`) :
@@ -69,22 +75,33 @@ Le schéma de la boutique est dans `supabase/migrations/` (tables préfixées `i
   Les totaux et le stock sont calculés **côté base** ; le navigateur ne peut ni écrire le stock ni lire
   les commandes des autres.
 - `20261211000100_boutique_photos.sql` : stockage public `ie-produits` pour les photos (1 Mo max).
-- `20261211000200_achats.sql` : achats auprès du fournisseur (brouillon → commandé → payé → en transit →
-  arrivé). À l'arrivée, les quantités entrent en stock une seule fois, avec un mouvement tracé. Prix
+- `20261211000200_achats.sql` : fiches fournisseurs (contacts, WeChat, conditions) et achats
+  (brouillon → commandé → payé → en transit → à la douane → arrivé), avec transport (mode, transitaire,
+  numéro de suivi, dates) et douane (déclaration, déclarant). À l'arrivée, les quantités entrent en stock une seule fois, avec un mouvement tracé. Prix
   d'achat et marges visibles uniquement par l'administrateur.
 
 Ces migrations sont testées dans Vitest avec PGlite (`src/lib/store/boutique-sql.test.ts`). Les écrans
 d'administration et de commande sont testés avec jsdom et Testing Library.
 
-Administration : page **`/admin`** (non indexée, absente du menu). Le gérant crée son compte avec son
-e-mail, puis son adresse est autorisée une fois dans la base :
+- `20261211000300_equipe_paiements.sql` : propriétaire et équipe (rôles `owner` / `admin`), réglages du
+  paiement en ligne (modifiables par le propriétaire seul) et journal des paiements mobile money.
+
+Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
+par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente
+dans la table des administrateurs. Le propriétaire est déclaré une seule fois dans la base :
 
 ```sql
-insert into public.ie_admins (email) values ('adresse-du-gerant@exemple');
+insert into public.ie_admins (email, role) values ('adresse-du-proprietaire@gmail.com', 'owner');
 ```
 
+Il ajoute ensuite son équipe dans l'onglet **Équipe** ; le propriétaire ne peut pas être retiré.
+Dans le tableau de bord Supabase : *Authentication > Sign In / Providers* : activer **Google** (identifiants
+OAuth créés dans Google Cloud) et laisser **Confirm email** activé ; ajouter l'adresse du site dans
+*URL Configuration > Redirect URLs*.
+
 Onglets : Résumé (paiements à confirmer, commandes à préparer, ventes encaissées, stock bas, argent
-engagé chez le fournisseur), Achats en Chine (coût de revient avec transport, douane et autres frais
+engagé chez le fournisseur, marchandises attendues sous 14 jours), Fournisseurs (fiches et historique
+d'achat), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
 répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
 Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
 mobile money, WhatsApp, paiement à la livraison, mode démonstration).

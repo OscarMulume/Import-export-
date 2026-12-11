@@ -17,9 +17,12 @@ import {
   isPurchaseEditable,
   isPurchaseStatus,
   validatePurchase,
+  validateSupplier,
   type Purchase,
   type PurchaseDraft,
   type PurchaseStatus,
+  type Supplier,
+  type SupplierDraft,
 } from "../purchases";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
@@ -33,11 +36,23 @@ import {
   type StoreBackend,
   type StoreSettings,
   type StoreSnapshot,
+  type TeamMember,
 } from "./types";
 
 export const LOCAL_STORE_KEY = "ie.store.v2";
 export const LOCAL_ORDERS_KEY = "ie.orders.v2";
 export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
+export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
+
+/** En démonstration locale, la personne devant l'écran est le propriétaire. */
+const LOCAL_SESSION: AdminSession = {
+  email: "démonstration locale",
+  isAdmin: true,
+  role: "owner",
+  emailConfirmed: true,
+};
+
+const LOCAL_ONLY = "Disponible quand la boutique est reliée à sa base en ligne (Supabase).";
 const MAX_LOCAL_ORDERS = 100;
 
 export type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
@@ -171,6 +186,31 @@ export function createLocalBackend(
     }
   }
 
+  function readSuppliers(): Supplier[] {
+    try {
+      const raw = storage.getItem(LOCAL_SUPPLIERS_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((s): s is Supplier => isRecord(s) && typeof s.id === "string" && typeof s.name === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeSuppliers(suppliers: Supplier[]): void {
+    try {
+      storage.setItem(LOCAL_SUPPLIERS_KEY, JSON.stringify(suppliers.slice(0, 500)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function newId(): string {
+    const hex = Array.from({ length: 32 }, () => Math.floor(random() * 16).toString(16)).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }
+
   function findOrderIndex(orders: Order[], reference: string): number {
     const normalized = reference.trim().toUpperCase();
     return orders.findIndex((order) => order.reference === normalized);
@@ -282,15 +322,35 @@ export function createLocalBackend(
     },
 
     async getSession(): Promise<AdminSession> {
-      return { email: "démonstration locale", isAdmin: true };
+      return { ...LOCAL_SESSION };
     },
 
     async signIn() {
-      return { email: "démonstration locale", isAdmin: true };
+      return { ...LOCAL_SESSION };
     },
 
     async signUp() {
       return { needsConfirmation: false };
+    },
+
+    async signInWithGoogle() {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
+    async sendSignInLink() {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
+    async listTeam(): Promise<TeamMember[]> {
+      return [{ email: LOCAL_SESSION.email, role: "owner", confirmed: true }];
+    },
+
+    async addTeamMember(): Promise<TeamMember[]> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
+    async removeTeamMember(): Promise<TeamMember[]> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
     },
 
     async signOut() {
@@ -425,8 +485,17 @@ export function createLocalBackend(
         }
       }
       const purchases = readPurchases();
+      let supplierName = draft.supplier.trim();
+      const supplierId = draft.supplierId || null;
+      if (supplierId) {
+        const supplier = readSuppliers().find((s) => s.id === supplierId);
+        if (!supplier) throw new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+        supplierName = supplier.name;
+      }
       const fields = {
-        supplier: draft.supplier.trim(),
+        supplier: supplierName,
+        supplierId,
+        shipping: draft.shipping ? { ...draft.shipping } : undefined,
         orderedOn: draft.orderedOn,
         shippingUsd: draft.shippingUsd,
         customsUsd: draft.customsUsd,
@@ -483,6 +552,45 @@ export function createLocalBackend(
       };
       writePurchases(purchases);
       return purchases[index];
+    },
+
+    async listSuppliers() {
+      return readSuppliers().sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    },
+
+    async saveSupplier(draft: SupplierDraft) {
+      const errors = validateSupplier(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const suppliers = readSuppliers();
+      const fields = {
+        name: draft.name.trim(),
+        country: draft.country.trim() || "Chine",
+        city: draft.city.trim(),
+        contactName: draft.contactName.trim(),
+        phone: draft.phone.trim(),
+        wechat: draft.wechat.trim(),
+        email: draft.email.trim().toLowerCase(),
+        website: draft.website.trim(),
+        products: draft.products.trim(),
+        paymentTerms: draft.paymentTerms.trim(),
+        notes: draft.notes.trim(),
+        active: draft.active,
+      };
+      if (draft.id) {
+        const index = suppliers.findIndex((s) => s.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+        suppliers[index] = { ...suppliers[index], ...fields };
+        writeSuppliers(suppliers);
+        // Le nom affiché des achats en cours suit la fiche.
+        const purchases = readPurchases().map((p) =>
+          p.supplierId === draft.id && isPurchaseEditable(p.status) ? { ...p, supplier: fields.name } : p,
+        );
+        writePurchases(purchases);
+        return suppliers[index];
+      }
+      const created: Supplier = { id: newId(), ...fields };
+      writeSuppliers([...suppliers, created]);
+      return created;
     },
   };
 

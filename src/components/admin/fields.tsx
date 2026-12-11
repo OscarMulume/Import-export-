@@ -31,12 +31,14 @@ export function Toggle({
   checked,
   onChange,
   hint,
+  disabled,
 }: {
   id: string;
   label: string;
   checked: boolean;
   onChange: (value: boolean) => void;
   hint?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex items-start gap-3">
@@ -45,6 +47,7 @@ export function Toggle({
         type="checkbox"
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
+        disabled={disabled}
         className="mt-1 h-5 w-5 accent-[var(--accent)]"
       />
       <label htmlFor={id} className="text-sm">
