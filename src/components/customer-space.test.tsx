@@ -42,6 +42,7 @@ describe("Mon espace (sans compte)", () => {
 
     expect(await screen.findByText(order.reference)).toBeTruthy();
     expect(await screen.findByText("Suivre la commande")).toBeTruthy();
+    expect(await screen.findByAltText(`Code QR de la commande ${order.reference}`)).toBeTruthy();
 
     const opened = vi.fn();
     window.addEventListener(OPEN_SHOP_CHAT_EVENT, opened);

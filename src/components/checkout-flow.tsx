@@ -1,5 +1,8 @@
 "use client";
 
+import { QrCode } from "@/components/qr-code";
+import { trackingLink } from "@/lib/notify";
+import { useSiteBase } from "@/lib/use-site-base";
 import Link from "next/link";
 import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { FlutterwaveCardButton } from "@/components/flutterwave-card-button";
@@ -126,6 +129,7 @@ function orderSummaryText(order: Order): string {
 export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId[] }) {
   const { resolved, totals, count, ready, clear } = useCart();
   const { zones, settings, mode, refresh, backend } = useStore();
+  const base = useSiteBase();
 
   const [customer, setCustomer] = useState<OrderCustomer>({
     name: "",
@@ -352,6 +356,21 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         ) : null}
 
         {paymentMessage ? <p className="text-sm text-muted">{paymentMessage}</p> : null}
+
+        {base ? (
+          <details className="rounded-2xl border border-line p-4 text-sm">
+            <summary className="cursor-pointer font-semibold">Code QR de ma commande</summary>
+            <div className="mt-3">
+              <QrCode
+                value={trackingLink(base, order.reference)}
+                label={`Code QR de la commande ${order.reference}`}
+                fileLabel={order.reference}
+                caption="Scannez-le pour retrouver le suivi, ou montrez-le au livreur à la remise du colis. Il ne contient que la référence : votre téléphone reste demandé pour voir la commande."
+                shareText={`Ma commande ${order.reference}`}
+              />
+            </div>
+          </details>
+        ) : null}
 
         <div className="flex flex-wrap gap-2">
           <Link href={`/suivi?ref=${encodeURIComponent(order.reference)}`} className="btn btn-primary">

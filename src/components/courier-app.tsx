@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CourierScan } from "@/components/courier-scan";
 import { customerWhatsappLink } from "@/lib/chat";
 import { COURIER_PING_MS, readCourierToken, type CourierView } from "@/lib/delivery";
 import { formatDualPrice } from "@/lib/money";
@@ -22,6 +23,8 @@ export function CourierApp() {
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const markVerified = useCallback(() => setVerified(true), []);
   const watchId = useRef<number | null>(null);
   const lastPing = useRef(0);
 
@@ -89,7 +92,8 @@ export function CourierApp() {
 
   async function finish() {
     if (!token || !view) return;
-    if (!window.confirm(`Confirmer la remise du colis ${view.reference} au client ?`)) return;
+    const check = verified ? " (code du client vérifié)" : "";
+    if (!window.confirm(`Confirmer la remise du colis ${view.reference} au client${check} ?`)) return;
     setBusy(true);
     setError(null);
     try {
@@ -185,6 +189,7 @@ export function CourierApp() {
                     ? "Ce téléphone ne permet pas de partager la position depuis le navigateur."
                     : "Partage arrêté."}
           </p>
+          <CourierScan expected={view.reference} onVerified={markVerified} />
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void finish()}>
             {busy ? "Enregistrement…" : "Colis remis au client"}
           </button>
