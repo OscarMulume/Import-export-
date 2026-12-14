@@ -88,6 +88,10 @@ d'administration et de commande sont testés avec jsdom et Testing Library.
 - `20261211000400_vitrine_messages.sql` : affiches du carrousel « meilleurs produits » de l'accueil (le
   visiteur ne lit que les affiches actives) et journal des échanges avec chaque fournisseur (réservé à
   l'équipe, auteur imposé par la base, aucune suppression).
+- `20261214000500_chat.sql` : discussion entre un client et la boutique. Le client écrit depuis la bulle
+  « Aide et discussion » sans compte ; il reçoit un jeton gardé dans son navigateur (la base ne garde que
+  son empreinte). Seule l'équipe lit les discussions et répond, par fonctions contrôlées ; limites contre
+  les envois en masse (3 discussions par numéro et par heure, 20 messages client par 10 minutes).
 
 Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
 par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente
@@ -107,6 +111,8 @@ engagé chez le fournisseur, marchandises attendues sous 14 jours), Fournisseurs
 d'achat, bouton WhatsApp, journal des échanges), Vitrine (affiches du carrousel : ajouter, réordonner,
 masquer, retirer), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
 répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
+Discussions (messages des clients, messages non lus, réponse, lien WhatsApp vers le client, fermer ou rouvrir ;
+rafraîchi toutes les 15 secondes),
 Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
 mobile money, WhatsApp, paiement à la livraison, mode démonstration).
 

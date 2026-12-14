@@ -32,12 +32,13 @@ afterEach(() => {
 });
 
 describe("administration (démonstration locale)", () => {
-  it("ouvre sur le résumé avec les neuf onglets du propriétaire", async () => {
+  it("ouvre sur le résumé avec les dix onglets du propriétaire", async () => {
     renderAdmin();
     expect(await screen.findByRole("heading", { name: "Résumé" })).toBeTruthy();
     for (const label of [
       "Résumé",
       "Commandes",
+      "Discussions",
       "Produits et stock",
       "Vitrine",
       "Achats en Chine",

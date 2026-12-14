@@ -28,6 +28,16 @@ import {
   type SupplierMessageDraft,
 } from "../purchases";
 import { demoSlides, validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
+import {
+  chatPreview,
+  validateChatBody,
+  validateChatStart,
+  type ChatMessage,
+  type ChatStartInput,
+  type ChatStatus,
+  type ChatThread,
+  type CustomerChat,
+} from "../chat";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -48,6 +58,10 @@ export const LOCAL_ORDERS_KEY = "ie.orders.v2";
 export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
 export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
 export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
+export const LOCAL_CHAT_KEY = "ie.chat.v1";
+
+type LocalChatThread = ChatThread & { token: string };
+type LocalChat = { threads: LocalChatThread[]; messages: ChatMessage[] };
 
 /** En démonstration locale, la personne devant l'écran est le propriétaire. */
 const LOCAL_SESSION: AdminSession = {
@@ -232,6 +246,50 @@ export function createLocalBackend(
     } catch {
       throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
     }
+  }
+
+  function readChat(): LocalChat {
+    try {
+      const raw = storage.getItem(LOCAL_CHAT_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (isRecord(parsed) && Array.isArray(parsed.threads) && Array.isArray(parsed.messages)) {
+        return {
+          threads: parsed.threads.filter(
+            (t): t is LocalChatThread => isRecord(t) && typeof t.id === "string" && typeof t.token === "string",
+          ),
+          messages: parsed.messages.filter(
+            (m): m is ChatMessage => isRecord(m) && typeof m.id === "string" && typeof m.threadId === "string",
+          ),
+        };
+      }
+    } catch {
+      // Sauvegarde illisible : on repart d'une liste vide.
+    }
+    return { threads: [], messages: [] };
+  }
+
+  function writeChat(chat: LocalChat): void {
+    try {
+      storage.setItem(
+        LOCAL_CHAT_KEY,
+        JSON.stringify({ threads: chat.threads.slice(-200), messages: chat.messages.slice(-3000) }),
+      );
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function publicThread(thread: LocalChatThread): ChatThread {
+    const { token: _token, ...rest } = thread;
+    void _token;
+    return rest;
+  }
+
+  function customerView(chat: LocalChat, thread: LocalChatThread): CustomerChat {
+    return {
+      thread: publicThread(thread),
+      messages: chat.messages.filter((m) => m.threadId === thread.id).slice(-200),
+    };
   }
 
   function newId(): string {
@@ -679,6 +737,108 @@ export function createLocalBackend(
     async deletePromoSlide(id: string) {
       const snapshot = readSnapshot();
       writeSnapshot({ ...snapshot, slides: (snapshot.slides ?? []).filter((s) => s.id !== id) });
+    },
+
+    async openChat(input: ChatStartInput) {
+      const errors = validateChatStart(input);
+      const first = Object.values(errors)[0];
+      if (first) throw new StoreError("UNKNOWN", first);
+      const chat = readChat();
+      const at = now().toISOString();
+      const token = Array.from({ length: 48 }, () => Math.floor(random() * 16).toString(16)).join("");
+      const body = input.body.trim();
+      const thread: LocalChatThread = {
+        id: newId(),
+        token,
+        customerName: input.name.trim(),
+        customerPhone: input.phone.trim(),
+        status: "open",
+        shopUnread: 1,
+        customerUnread: 0,
+        lastMessageAt: at,
+        lastPreview: chatPreview(body),
+        createdAt: at,
+      };
+      const message: ChatMessage = { id: newId(), threadId: thread.id, sender: "customer", body, createdAt: at };
+      const next = { threads: [...chat.threads, thread], messages: [...chat.messages, message] };
+      writeChat(next);
+      return { token, ...customerView(next, thread) };
+    },
+
+    async customerChat(token: string) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.token === token);
+      if (!thread) return null;
+      thread.customerUnread = 0;
+      writeChat(chat);
+      return customerView(chat, thread);
+    },
+
+    async customerSendChat(token: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.token === token);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      const message: ChatMessage = {
+        id: newId(),
+        threadId: thread.id,
+        sender: "customer",
+        body: body.trim(),
+        createdAt: now().toISOString(),
+      };
+      Object.assign(thread, {
+        status: "open",
+        shopUnread: thread.shopUnread + 1,
+        lastMessageAt: message.createdAt,
+        lastPreview: chatPreview(message.body),
+      });
+      writeChat({ threads: chat.threads, messages: [...chat.messages, message] });
+      return message;
+    },
+
+    async listChatThreads() {
+      return readChat().threads.map(publicThread);
+    },
+
+    async listChatMessages(threadId: string) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      thread.shopUnread = 0;
+      writeChat(chat);
+      return chat.messages.filter((m) => m.threadId === threadId).slice(-500);
+    },
+
+    async replyChat(threadId: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      const message: ChatMessage = {
+        id: newId(),
+        threadId,
+        sender: "shop",
+        body: body.trim(),
+        createdAt: now().toISOString(),
+      };
+      Object.assign(thread, {
+        shopUnread: 0,
+        customerUnread: thread.customerUnread + 1,
+        lastMessageAt: message.createdAt,
+        lastPreview: chatPreview(message.body),
+      });
+      writeChat({ threads: chat.threads, messages: [...chat.messages, message] });
+      return message;
+    },
+
+    async setChatStatus(threadId: string, status: ChatStatus) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      thread.status = status;
+      writeChat(chat);
     },
   };
 

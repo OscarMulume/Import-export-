@@ -1,4 +1,5 @@
 import type { Product } from "../catalogue";
+import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
@@ -99,6 +100,7 @@ export type StoreErrorCode =
   | "PRODUCT_UNAVAILABLE"
   | "CASH_DISABLED"
   | "TOO_MANY_ORDERS"
+  | "TOO_MANY_MESSAGES"
   | "NOT_FOUND"
   | "FORBIDDEN"
   | "NETWORK"
@@ -158,4 +160,14 @@ export interface StoreBackend {
 
   savePromoSlide(draft: PromoSlideDraft): Promise<PromoSlide>;
   deletePromoSlide(id: string): Promise<void>;
+
+  /** Chat client ↔ boutique. Côté client : jeton secret gardé dans le navigateur. */
+  openChat(input: ChatStartInput): Promise<OpenedChat>;
+  customerChat(token: string): Promise<CustomerChat | null>;
+  customerSendChat(token: string, body: string): Promise<ChatMessage>;
+  /** Côté équipe. Lire les messages d'une discussion remet ses non-lus à zéro. */
+  listChatThreads(): Promise<ChatThread[]>;
+  listChatMessages(threadId: string): Promise<ChatMessage[]>;
+  replyChat(threadId: string, body: string): Promise<ChatMessage>;
+  setChatStatus(threadId: string, status: ChatStatus): Promise<void>;
 }

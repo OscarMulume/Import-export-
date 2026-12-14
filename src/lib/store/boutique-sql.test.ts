@@ -29,12 +29,15 @@ const VITRINE = readFileSync(
   "utf8",
 );
 
+const CHAT = readFileSync(join(process.cwd(), "supabase/migrations/20261214000500_chat.sql"), "utf8");
+
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
 async function migrateAll() {
   await db.exec(MIGRATION);
   await db.exec(ACHATS);
   await db.exec(EQUIPE);
   await db.exec(VITRINE);
+  await db.exec(CHAT);
 }
 
 const USERS = {
@@ -151,6 +154,7 @@ beforeEach(async () => {
   // Chaque test repart d'un état connu.
   await db.exec(`
     delete from public.ie_promo_slides;
+    delete from public.ie_chat_threads;
     delete from public.ie_orders;
     delete from public.ie_purchases;
     delete from public.ie_suppliers;
@@ -741,5 +745,110 @@ describe("vitrine et échanges fournisseurs (PostgreSQL)", () => {
     await migrateAll();
     const res = await as("anon", () => db.query("select id from public.ie_promo_slides"));
     expect(res.rows).toHaveLength(0);
+  });
+});
+
+describe("chat client ↔ boutique (PostgreSQL)", () => {
+  type Opened = { token: string; thread: { id: string; shopUnread: number }; messages: { sender: string }[] };
+
+  async function open(phone = "+243 810 000 009", body = "Bonjour, avez-vous des sacs ?") {
+    return as("anon", async () => {
+      const res = await db.query<{ o: Opened }>("select public.ie_chat_open($1, $2, $3) as o", ["Mado", phone, body]);
+      return res.rows[0].o;
+    });
+  }
+
+  it("le client ouvre une discussion et seul son jeton permet de la relire", async () => {
+    const opened = await open();
+    expect(opened.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(opened.thread.shopUnread).toBe(1);
+    expect(opened.messages.map((m) => m.sender)).toEqual(["customer"]);
+
+    const stored = await db.query<{ token_hash: string }>("select token_hash from public.ie_chat_threads");
+    expect(stored.rows[0].token_hash).not.toBe(opened.token);
+
+    const mine = await as("anon", () =>
+      db.query<{ c: Opened | null }>("select public.ie_chat_customer($1) as c", [opened.token]),
+    );
+    expect(mine.rows[0].c?.thread.id).toBe(opened.thread.id);
+    const other = await as("anon", () =>
+      db.query<{ c: Opened | null }>("select public.ie_chat_customer($1) as c", ["0".repeat(64)]),
+    );
+    expect(other.rows[0].c).toBeNull();
+    await expect(
+      as("anon", () => db.query("select public.ie_chat_customer_send($1, 'Salut')", ["0".repeat(64)])),
+    ).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it("les visiteurs et les inconnus n’ont aucun accès direct aux tables", async () => {
+    await open();
+    await expect(as("anon", () => db.query("select * from public.ie_chat_messages"))).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(as("anon", () => db.query("select id from public.ie_chat_threads"))).rejects.toThrow(
+      /permission denied/,
+    );
+    const stranger = await as("stranger", () => db.query("select id from public.ie_chat_threads"));
+    expect(stranger.rows).toHaveLength(0);
+    await expect(as("admin", () => db.query("select token_hash from public.ie_chat_threads"))).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(
+      as("authenticated" as never, () =>
+        db.query("insert into public.ie_chat_messages (thread_id, sender, body) values (gen_random_uuid(), 'shop', 'x')"),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("l’équipe lit, répond et le client voit la réponse ; les autres ne peuvent pas répondre", async () => {
+    const opened = await open();
+    const team = await as("helper", () =>
+      db.query<{ id: string; shop_unread: number }>("select id, shop_unread from public.ie_chat_threads"),
+    );
+    expect(team.rows).toEqual([{ id: opened.thread.id, shop_unread: 1 }]);
+
+    await as("helper", () => db.query("select public.ie_chat_mark_read($1)", [opened.thread.id]));
+    await as("helper", () => db.query("select public.ie_chat_reply($1, $2)", [opened.thread.id, "Oui, en noir."]));
+    const authored = await db.query<{ author: string }>(
+      "select author from public.ie_chat_messages where sender = 'shop'",
+    );
+    expect(authored.rows[0].author).toBe(USERS.helper.email);
+
+    const view = await as("anon", () =>
+      db.query<{ c: { thread: { customerUnread: number }; messages: { sender: string; body: string }[] } }>(
+        "select public.ie_chat_customer($1) as c",
+        [opened.token],
+      ),
+    );
+    expect(view.rows[0].c.messages.at(-1)).toMatchObject({ sender: "shop", body: "Oui, en noir." });
+    expect(view.rows[0].c.thread.customerUnread).toBe(0);
+
+    for (const who of ["anon", "stranger", "unconfirmed"] as const) {
+      await expect(
+        as(who, () => db.query("select public.ie_chat_reply($1, 'pirate')", [opened.thread.id])),
+      ).rejects.toThrow(who === "anon" ? /permission denied/ : /FORBIDDEN/);
+    }
+  });
+
+  it("limite les abus : 3 discussions par numéro et par heure, 20 messages par 10 minutes", async () => {
+    await open("0810000077");
+    await open("+243 810 000 077");
+    const third = await open("810000077");
+    await expect(open("0810000077")).rejects.toThrow(/TOO_MANY_MESSAGES/);
+    await expect(open("0810000078", " ")).rejects.toThrow(/INVALID_MESSAGE/);
+
+    // Le premier message compte : 19 de plus atteignent la limite de 20.
+    for (let i = 0; i < 19; i += 1) {
+      await as("anon", () => db.query("select public.ie_chat_customer_send($1, $2)", [third.token, `m${i}`]));
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_chat_customer_send($1, 'encore')", [third.token])),
+    ).rejects.toThrow(/TOO_MANY_MESSAGES/);
+  });
+
+  it("la migration du chat se rejoue sans erreur", async () => {
+    await db.exec(CHAT);
+    const res = await db.query<{ n: number }>("select count(*)::int as n from public.ie_chat_threads");
+    expect(res.rows[0].n).toBe(0);
   });
 });
