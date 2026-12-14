@@ -17,6 +17,7 @@ import { useStore } from "@/lib/store-context";
 import type { DeliveryTracking } from "@/lib/delivery";
 import { adminInput, errorMessage, Feedback } from "./fields";
 import { CustomerNotify, DeliveryControls } from "./order-delivery";
+import { ParcelQr } from "./parcel-qr";
 
 type Filter = "todo" | "all" | OrderStatus;
 
@@ -166,6 +167,7 @@ function OrderCard({
         </div>
       ) : null}
 
+      <ParcelQr reference={order.reference} name={order.customer.name} commune={order.customer.commune} />
       <CustomerNotify order={order} />
       <DeliveryControls
         order={order}

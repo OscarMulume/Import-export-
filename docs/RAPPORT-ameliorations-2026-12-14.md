@@ -12,6 +12,7 @@ migration attend l'accord d'Oscar.
 | 4. Suivi du colis sur une carte et messages au client | migration 800, delivery.ts, notify.ts, courier-app.tsx, delivery-tracker.tsx, delivery-map.tsx, admin/order-delivery.tsx | 194 verts, lint, typecheck, export statique | voir journal git | v0.7.0-suivi-colis (local) | oui (branche) ; tag : refusé par le proxy |
 | 5. Mon espace client (sans compte) et double authentification de l’administration | last-order.ts, customer-space.tsx, app/compte, migration 900, second-factor.tsx, admin-app.tsx | 201 verts, lint, typecheck, export statique | voir journal git | v0.8.0-espace-client (local) | oui (branche) ; tag : refusé par le proxy |
 | 6. Mise en ligne : 5 migrations (500 à 900) appliquées sur Supabase après accord d’Oscar, fusion dans main (PR #3, b4e92e9), déploiement GitHub Pages réussi, page Mon espace vérifiée en ligne | rapport, README | 201 verts (inchangé) | voir journal git | — | oui (main) |
+| 7. Codes QR partout : commande (confirmation, Mon espace), produit, boutique (admin), colis (admin), vérification par le livreur | lib/qr.ts, qr-code.tsx, courier-scan.tsx, admin/parcel-qr.tsx, checkout-flow, customer-space, product-detail, showcase-panel, orders-panel, courier-app | 208 verts, lint, typecheck, export statique | voir journal git | v0.9.0-codes-qr (local) | oui ; tag : refusé par le proxy |
 
 ## Ce que fait l'étape 4
 
@@ -57,3 +58,13 @@ migration attend l'accord d'Oscar.
 - Le site publié reste en **mode démonstration** tant que les variables `NEXT_PUBLIC_SUPABASE_URL` et
   `NEXT_PUBLIC_SUPABASE_ANON_KEY` ne sont pas ajoutées dans les variables Actions du dépôt (réglage d'Oscar),
   puis le workflow relancé.
+
+## Ce que fait l'étape 7 (codes QR, demande d'Oscar du 14/12/2026)
+
+- Code QR de chaque commande (confirmation et Mon espace), de chaque produit, de la boutique (onglet Vitrine) et
+  de chaque colis (dans la commande, côté administration), téléchargeable en PNG ou partageable.
+- Le livreur peut vérifier le colis en scannant le code du client, ou en tapant la référence ; c'est facultatif.
+- Les codes ne contiennent qu'une adresse publique ; aucune donnée privée. Paiement Mobile Money par QR : non fait
+  (pas demandé ; demanderait l'accord des opérateurs).
+- Non testé ici : la lecture réelle par la caméra d'un téléphone (le lecteur QR du navigateur n'existe pas dans
+  l'environnement de test) ; la logique de vérification et la saisie manuelle sont testées.

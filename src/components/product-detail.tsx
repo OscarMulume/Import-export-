@@ -4,15 +4,19 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { AddToCartButton } from "@/components/add-to-cart-button";
 import { ProductVisual } from "@/components/product-visual";
+import { QrCode } from "@/components/qr-code";
 import { StockBadge } from "@/components/stock-badge";
 import { formatDualPrice } from "@/lib/money";
+import { productLink } from "@/lib/qr";
 import { categories } from "@/lib/site";
 import { whatsappLink } from "@/lib/store/defaults";
 import { useStore } from "@/lib/store-context";
+import { useSiteBase } from "@/lib/use-site-base";
 
 export function ProductDetail() {
   const slug = useSearchParams().get("slug") ?? "";
   const { products, status, settings } = useStore();
+  const base = useSiteBase();
 
   if (status === "loading") {
     return <p className="mt-6 text-sm text-muted">Chargement du produit…</p>;
@@ -95,6 +99,22 @@ export function ProductDetail() {
             <a href={question} className="btn btn-ghost w-full md:w-auto" rel="noopener noreferrer">
               Poser une question sur WhatsApp
             </a>
+          ) : null}
+
+          {base ? (
+            <details className="rounded-2xl border border-line p-4 text-sm">
+              <summary className="cursor-pointer font-medium">Partager ce produit par code QR</summary>
+              <div className="mt-3">
+                <QrCode
+                  value={productLink(base, product.slug)}
+                  label={`Code QR du produit ${product.name}`}
+                  fileLabel={product.name}
+                  size={160}
+                  caption="Scanné avec l’appareil photo, il ouvre cette page. Pratique pour une affiche ou un message."
+                  shareText={product.name}
+                />
+              </div>
+            </details>
           ) : null}
 
           {!product.imageUrl ? (

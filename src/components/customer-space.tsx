@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { forgetMyOrders, OPEN_SHOP_CHAT_EVENT, readMyOrders, type MyOrder } from "@/lib/last-order";
+import { QrCode } from "@/components/qr-code";
 import { formatDualPrice } from "@/lib/money";
+import { trackingLink } from "@/lib/notify";
+import { useSiteBase } from "@/lib/use-site-base";
 import { formatOrderDate, orderStatusLabel, orderStatusTone, type Order } from "@/lib/order";
 import { useStore } from "@/lib/store-context";
 
@@ -16,6 +19,7 @@ type Row = { saved: MyOrder; order: Order | null; failed: boolean };
 export function CustomerSpace() {
   const { backend } = useStore();
   const [rows, setRows] = useState<Row[] | null>(null);
+  const base = useSiteBase();
 
   const load = useCallback(async () => {
     const saved = readMyOrders();
@@ -84,6 +88,21 @@ export function CustomerSpace() {
               >
                 {order?.status === "shipped" ? "Voir le colis sur la carte" : "Suivre la commande"}
               </Link>
+              {base ? (
+                <details className="mt-2 text-sm">
+                  <summary className="cursor-pointer text-muted">Code QR de la commande</summary>
+                  <div className="mt-2">
+                    <QrCode
+                      value={trackingLink(base, saved.reference)}
+                      label={`Code QR de la commande ${saved.reference}`}
+                      fileLabel={saved.reference}
+                      size={144}
+                      caption="À montrer au livreur à la remise du colis, ou à scanner pour ouvrir le suivi."
+                      shareText={`Ma commande ${saved.reference}`}
+                    />
+                  </div>
+                </details>
+              ) : null}
             </li>
           ))}
         </ul>

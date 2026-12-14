@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { ProductVisual } from "@/components/product-visual";
+import { QrCode } from "@/components/qr-code";
 import { resizeImage } from "@/lib/image";
 import {
   emptySlide,
@@ -12,7 +13,9 @@ import {
   type PromoSlide,
   type PromoSlideDraft,
 } from "@/lib/promo";
+import { shopLink } from "@/lib/qr";
 import { useStore } from "@/lib/store-context";
+import { useSiteBase } from "@/lib/use-site-base";
 import { adminInput, errorMessage, Feedback, Field, Toggle } from "./fields";
 
 function SlideForm({
@@ -292,6 +295,33 @@ export function ShowcasePanel() {
           );
         })}
       </ol>
+
+      <ShopQrCard />
     </section>
+  );
+}
+
+/** Code QR de la boutique, à imprimer sur une affiche, un autocollant, une carte de visite ou un sac. */
+function ShopQrCard() {
+  const base = useSiteBase();
+  const { settings } = useStore();
+  if (!base) return null;
+  return (
+    <div className="card space-y-3 p-5" aria-labelledby="qr-boutique-titre">
+      <h3 id="qr-boutique-titre" className="text-lg font-semibold">
+        Code QR de la boutique
+      </h3>
+      <p className="text-sm text-muted">
+        Imprimez-le sur vos affiches, autocollants, cartes de visite ou sacs : scanné avec l’appareil photo d’un
+        téléphone, il ouvre la boutique. Il pointe vers {shopLink(base)}.
+      </p>
+      <QrCode
+        value={shopLink(base)}
+        label={`Code QR de la boutique ${settings.shopName}`}
+        fileLabel={settings.shopName}
+        size={200}
+        shareText={settings.shopName}
+      />
+    </div>
   );
 }
