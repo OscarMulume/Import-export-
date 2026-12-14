@@ -1,7 +1,5 @@
--- PROPOSITION · NON APPLIQUÉE · à valider par Oscar avant toute application (règle : aucune migration sans accord).
--- Rangée hors de supabase/migrations pour qu'aucun outil ne l'applique par erreur.
--- Pour l'appliquer après accord : la copier dans supabase/migrations/ puis « supabase db push », ou la coller
--- dans l'éditeur SQL du projet pos-pro-msec.
+-- Import-Export — numéros de réception mobile money réservés au propriétaire (audit du 14/12, défaut C1).
+-- À appliquer seulement avec l'accord d'Oscar (carte de validation Supabase).
 --
 -- Problème (audit du 14/12, défaut C1) : tout administrateur peut changer les numéros M-Pesa, Airtel Money,
 -- Orange Money et Afrimoney qui reçoivent l'argent des clients. Un administrateur malveillant pourrait y mettre

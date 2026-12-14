@@ -3,6 +3,7 @@ import type { Product } from "../catalogue";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
+import { isValidReleaseHours } from "../stock-release";
 import {
   validateChatBody,
   validateChatStart,
@@ -187,6 +188,10 @@ export function mapSettingsRow(row: Row | null): StoreSettings {
     exchangeRateCdf: num(row.exchange_rate_cdf),
     onlinePayment: row.online_payment === true,
     paymentGateway: isGatewayId(row.payment_gateway) ? row.payment_gateway : "none",
+    unpaidReleaseHours:
+      typeof row.unpaid_release_hours === "number" && isValidReleaseHours(row.unpaid_release_hours)
+        ? row.unpaid_release_hours
+        : null,
   };
 }
 
@@ -437,6 +442,18 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     return data as T;
   }
 
+  /**
+   * Annule les commandes mobile money restées non payées au-delà du délai réglé et remet leur stock en rayon.
+   * Sans effet (et sans erreur) tant que la migration 20261214000700 n'est pas appliquée.
+   */
+  async function releaseExpiredOrders(): Promise<void> {
+    try {
+      await client.rpc("ie_release_expired_orders", {});
+    } catch {
+      // Réseau coupé : la prochaine visite s'en chargera.
+    }
+  }
+
   function returnUrl(): string | undefined {
     if (typeof window === "undefined") return undefined;
     return `${window.location.origin}${window.location.pathname}`;
@@ -458,6 +475,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     kind: "supabase",
 
     async loadSnapshot(): Promise<StoreSnapshot> {
+      await releaseExpiredOrders();
       const [products, zones, settings, slides] = await Promise.all([
         client.from("ie_products").select("*").order("sort").order("name"),
         client.from("ie_delivery_zones").select("*").order("sort"),
@@ -476,6 +494,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     },
 
     async placeOrder(input: PlaceOrderInput) {
+      await releaseExpiredOrders();
       const data = await rpc<unknown>("ie_place_order", {
         p_customer: {
           name: input.customer.name.trim(),
@@ -542,6 +561,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     },
 
     async listOrders() {
+      await releaseExpiredOrders();
       const { data, error } = await client
         .from("ie_orders")
         .select("*, ie_order_items(*)")
@@ -643,6 +663,8 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           exchange_rate_cdf: settings.exchangeRateCdf,
           online_payment: settings.onlinePayment,
           payment_gateway: settings.paymentGateway,
+          // La colonne n'existe qu'une fois la migration 20261214000700 appliquée.
+          ...(settings.unpaidReleaseHours === null ? {} : { unpaid_release_hours: settings.unpaidReleaseHours }),
         })
         .eq("id", 1)
         .select()

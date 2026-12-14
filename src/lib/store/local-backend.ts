@@ -38,6 +38,7 @@ import {
   type ChatThread,
   type CustomerChat,
 } from "../chat";
+import { RELEASE_DEFAULT_HOURS, isExpiredUnpaid, releaseNote } from "../stock-release";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -309,14 +310,36 @@ export function createLocalBackend(
     }
   }
 
+  /** Même règle que la base : les commandes mobile money non payées libèrent leur stock après le délai. */
+  function releaseExpiredOrders(): void {
+    const snapshot = readSnapshot();
+    const hours = snapshot.settings.unpaidReleaseHours ?? RELEASE_DEFAULT_HOURS;
+    const orders = readOrders();
+    let changed = false;
+    const at = now();
+    for (let i = 0; i < orders.length; i += 1) {
+      const order = orders[i];
+      if (!isExpiredUnpaid(order, hours, at)) continue;
+      restock(snapshot, order);
+      orders[i] = { ...order, status: "cancelled", adminNote: releaseNote(hours) };
+      changed = true;
+    }
+    if (changed) {
+      writeSnapshot(snapshot);
+      writeOrders(orders);
+    }
+  }
+
   const backend: StoreBackend = {
     kind: "local",
 
     async loadSnapshot() {
+      releaseExpiredOrders();
       return readSnapshot();
     },
 
     async placeOrder(input: PlaceOrderInput) {
+      releaseExpiredOrders();
       const errors = validateCustomer(input.customer);
       if (Object.keys(errors).length > 0) {
         throw new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
@@ -444,6 +467,7 @@ export function createLocalBackend(
     },
 
     async listOrders() {
+      releaseExpiredOrders();
       return readOrders();
     },
 

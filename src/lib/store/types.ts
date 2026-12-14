@@ -42,6 +42,11 @@ export type StoreSettings = {
   /** Paiement mobile money en ligne (réservé au propriétaire ; coupé par défaut). */
   onlinePayment: boolean;
   paymentGateway: PaymentGatewayId;
+  /**
+   * Délai (heures) après lequel une commande mobile money non payée libère son stock.
+   * `null` : la base en ligne n'a pas encore la colonne (migration non appliquée).
+   */
+  unpaidReleaseHours: number | null;
 };
 
 export type StoreSnapshot = {

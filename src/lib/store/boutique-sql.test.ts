@@ -30,6 +30,11 @@ const VITRINE = readFileSync(
 );
 
 const CHAT = readFileSync(join(process.cwd(), "supabase/migrations/20261214000500_chat.sql"), "utf8");
+const NUMEROS = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261214000600_numeros_paiement_proprietaire.sql"),
+  "utf8",
+);
+const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
 async function migrateAll() {
@@ -38,6 +43,8 @@ async function migrateAll() {
   await db.exec(EQUIPE);
   await db.exec(VITRINE);
   await db.exec(CHAT);
+  await db.exec(NUMEROS);
+  await db.exec(LIBERATION);
 }
 
 const USERS = {
@@ -161,7 +168,7 @@ beforeEach(async () => {
     update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
     update public.ie_products set stock = 10, active = true, demo = true;
-    update public.ie_settings set cash_on_delivery = true;
+    update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
   `);
 });
 
@@ -748,20 +755,8 @@ describe("vitrine et échanges fournisseurs (PostgreSQL)", () => {
   });
 });
 
-describe("proposition du 14/12 : numéros de réception réservés au propriétaire (non appliquée en ligne)", () => {
-  const PROPOSITION = readFileSync(
-    join(process.cwd(), "docs/migrations-proposees/20261214000000_numeros_paiement_proprietaire.sql"),
-    "utf8",
-  );
-
-  it("sans la proposition, un administrateur peut changer le numéro M-Pesa (défaut C1)", async () => {
-    await as("helper", () => db.query("update public.ie_settings set mpesa_number = '0810000001'"));
-    const r = await db.query<{ mpesa_number: string }>("select mpesa_number from public.ie_settings");
-    expect(r.rows[0].mpesa_number).toBe("0810000001");
-  });
-
-  it("avec la proposition, seul le propriétaire change les numéros ; le reste reste ouvert aux administrateurs", async () => {
-    await db.exec(PROPOSITION);
+describe("numéros de réception réservés au propriétaire (audit C1)", () => {
+  it("seul le propriétaire change les numéros ; le reste reste ouvert aux administrateurs", async () => {
     for (const colonne of ["mpesa_number", "airtel_number", "orange_number", "afrimoney_number"]) {
       await expect(
         as("helper", () => db.query(`update public.ie_settings set ${colonne} = '0899999999'`)),
@@ -773,6 +768,84 @@ describe("proposition du 14/12 : numéros de réception réservés au propriéta
       "select mpesa_number, contact_phone from public.ie_settings",
     );
     expect(r.rows[0]).toEqual({ mpesa_number: "0810000002", contact_phone: "0810000003" });
+  });
+});
+
+describe("libération du stock des commandes non payées (audit I1)", () => {
+  async function age(reference: string, hours: number) {
+    await db.query("update public.ie_orders set created_at = now() - make_interval(hours => $2) where reference = $1", [
+      reference,
+      hours,
+    ]);
+  }
+  async function statusOf(reference: string) {
+    const r = await db.query<{ status: string; admin_note: string | null }>(
+      "select status, admin_note from public.ie_orders where reference = $1",
+      [reference],
+    );
+    return r.rows[0];
+  }
+  async function release() {
+    return as("anon", async () => {
+      const r = await db.query<{ n: number }>("select public.ie_release_expired_orders() as n");
+      return r.rows[0].n;
+    });
+  }
+
+  it("annule une commande mobile money non payée après 24 h et remet le stock une seule fois", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 3 }], "mpesa");
+    expect(await stockOf("sac-a-dos-urbain")).toBe(7);
+
+    await age(order.reference, 23);
+    expect(await release()).toBe(0);
+    expect((await statusOf(order.reference)).status).toBe("pending_payment");
+
+    await age(order.reference, 25);
+    expect(await release()).toBe(1);
+    const after = await statusOf(order.reference);
+    expect(after.status).toBe("cancelled");
+    expect(after.admin_note).toMatch(/non payée après 24 h/);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(10);
+
+    expect(await release()).toBe(0);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(10);
+    const moves = await db.query<{ created_by: string }>(
+      "select created_by from public.ie_stock_movements where reason = 'cancel'",
+    );
+    expect(moves.rows).toEqual([{ created_by: "automatique" }]);
+  });
+
+  it("ne touche ni le paiement à la livraison, ni un paiement déclaré, ni un paiement en ligne en cours", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const cash = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const declared = await placeOrder([{ productId: sac, quantity: 1 }], "airtel");
+    await as("anon", () => db.query("select public.ie_declare_payment($1, $2)", [declared.reference, customer.phone]));
+    const online = await placeOrder([{ productId: sac, quantity: 1 }], "orange");
+    await db.query(
+      `insert into public.ie_payments (order_id, gateway, operator, payer_phone, amount, currency)
+       select id, 'pawapay', 'orange', '0810000001', 10, 'USD' from public.ie_orders where reference = $1`,
+      [online.reference],
+    );
+    for (const o of [cash, declared, online]) await age(o.reference, 72);
+
+    expect(await release()).toBe(0);
+    expect((await statusOf(cash.reference)).status).toBe("pending_payment");
+    expect((await statusOf(declared.reference)).status).toBe("awaiting_confirmation");
+    expect((await statusOf(online.reference)).status).toBe("pending_payment");
+    expect(await stockOf("sac-a-dos-urbain")).toBe(7);
+  });
+
+  it("suit le délai réglé par l'équipe, entre 1 et 168 heures", async () => {
+    await as("helper", () => db.query("update public.ie_settings set unpaid_release_hours = 6"));
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "afrimoney");
+    await age(order.reference, 7);
+    expect(await release()).toBe(1);
+    expect((await statusOf(order.reference)).admin_note).toMatch(/après 6 h/);
+    await expect(
+      as("helper", () => db.query("update public.ie_settings set unpaid_release_hours = 0")),
+    ).rejects.toThrow(/unpaid_release_hours/);
   });
 });
 

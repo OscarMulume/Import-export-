@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import type { DeliveryZone, MobileMoneyId, StoreSettings } from "@/lib/store/types";
 import { useStore } from "@/lib/store-context";
+import { RELEASE_MAX_HOURS, RELEASE_MIN_HOURS } from "@/lib/stock-release";
 import { adminInput, errorMessage, Feedback, Field, Toggle } from "./fields";
 
 function ZoneForm({ zone }: { zone: DeliveryZone }) {
@@ -291,6 +292,30 @@ export function SettingsPanel({ isOwner }: { isOwner: boolean }) {
           onChange={(value) => setDraft({ ...draft, demoMode: value })}
           hint="Affiche un bandeau « Démonstration » et marque les commandes comme démo. Décochez le jour de l’ouverture."
         />
+        {draft.unpaidReleaseHours === null ? (
+          <p className="text-sm text-muted">
+            Libération du stock des commandes non payées : disponible après la mise à jour de la base.
+          </p>
+        ) : (
+          <Field
+            id="reglage-liberation"
+            label="Libérer le stock d’une commande mobile money non payée après (heures)"
+            hint="La commande est annulée et son stock revient en rayon. Jamais pour le paiement à la livraison, ni pour un paiement déclaré par le client. De 1 à 168 heures."
+          >
+            <input
+              id="reglage-liberation"
+              type="number"
+              inputMode="numeric"
+              min={RELEASE_MIN_HOURS}
+              max={RELEASE_MAX_HOURS}
+              step={1}
+              required
+              className={adminInput}
+              value={draft.unpaidReleaseHours}
+              onChange={(event) => setDraft({ ...draft, unpaidReleaseHours: Math.round(Number(event.target.value)) })}
+            />
+          </Field>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">

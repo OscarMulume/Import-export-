@@ -28,7 +28,7 @@ le paiement en ligne n'a pas été touché.
 
 | # | Constat | Preuve | État |
 |---|---|---|---|
-| C1 | **Tout administrateur peut changer les numéros M-Pesa, Airtel Money, Orange Money et Afrimoney** qui reçoivent l'argent des clients. Un membre de l'équipe pourrait y mettre son propre numéro. Seuls le paiement en ligne et le choix de l'agrégateur étaient réservés au propriétaire. | `ie_guard_payment_settings` ; test PGlite « sans la proposition, un administrateur peut changer le numéro M-Pesa » | **Écran corrigé** (champs bloqués hors propriétaire). **Base : correction prête, non appliquée** (`docs/migrations-proposees/20261214000000_numeros_paiement_proprietaire.sql`, testée). |
+| C1 | **Tout administrateur peut changer les numéros M-Pesa, Airtel Money, Orange Money et Afrimoney** qui reçoivent l'argent des clients. Un membre de l'équipe pourrait y mettre son propre numéro. Seuls le paiement en ligne et le choix de l'agrégateur étaient réservés au propriétaire. | `ie_guard_payment_settings` ; test PGlite « sans la proposition, un administrateur peut changer le numéro M-Pesa » | **Écran corrigé** (champs bloqués hors propriétaire). **Base : correction prête, non appliquée** (`supabase/migrations/20261214000600_numeros_paiement_proprietaire.sql`, testée). |
 
 ### Important
 
