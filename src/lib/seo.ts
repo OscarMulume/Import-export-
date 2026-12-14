@@ -31,3 +31,7 @@ export function robotsRules(base: string | null) {
     ...(base ? { sitemap: `${base}/sitemap.xml` } : {}),
   };
 }
+
+/** Visuel de partage généré au build (src/app/partage.png/route.tsx). */
+export const SHARE_IMAGE_PATH = "/partage.png";
+export const SHARE_IMAGE_SIZE = { width: 1200, height: 630 } as const;

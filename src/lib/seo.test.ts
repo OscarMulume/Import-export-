@@ -24,3 +24,11 @@ describe("référencement", () => {
     expect(r.sitemap).toBe("https://exemple.org/boutique/sitemap.xml");
   });
 });
+
+describe("visuel de partage", () => {
+  it("est un fichier PNG de 1 200 × 630 px, la taille attendue par WhatsApp et Facebook", async () => {
+    const { SHARE_IMAGE_PATH, SHARE_IMAGE_SIZE } = await import("./seo");
+    expect(SHARE_IMAGE_PATH).toMatch(/\.png$/);
+    expect(SHARE_IMAGE_SIZE).toEqual({ width: 1200, height: 630 });
+  });
+});
