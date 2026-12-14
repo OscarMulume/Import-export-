@@ -106,6 +106,7 @@ d'administration et de commande sont testés avec jsdom et Testing Library.
 
 Toutes ces migrations sont écrites pour que le site fonctionne aussi tant qu'elles ne sont pas appliquées
 (fonctions absentes ignorées). Elles s'appliquent dans l'ordre des numéros.
+État au 14/12/2026 : les migrations 500 à 900 sont appliquées sur le projet Supabase en ligne.
 
 Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
 par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente

@@ -11,6 +11,7 @@ migration attend l'accord d'Oscar.
 | 3. Visuel de partage 1200 × 630 pour WhatsApp et Facebook | app/partage.png/route.tsx, layout.tsx, seo.ts | 182 verts | ae424b5 | — | oui (branche) |
 | 4. Suivi du colis sur une carte et messages au client | migration 800, delivery.ts, notify.ts, courier-app.tsx, delivery-tracker.tsx, delivery-map.tsx, admin/order-delivery.tsx | 194 verts, lint, typecheck, export statique | voir journal git | v0.7.0-suivi-colis (local) | oui (branche) ; tag : refusé par le proxy |
 | 5. Mon espace client (sans compte) et double authentification de l’administration | last-order.ts, customer-space.tsx, app/compte, migration 900, second-factor.tsx, admin-app.tsx | 201 verts, lint, typecheck, export statique | voir journal git | v0.8.0-espace-client (local) | oui (branche) ; tag : refusé par le proxy |
+| 6. Mise en ligne : 5 migrations (500 à 900) appliquées sur Supabase après accord d’Oscar, fusion dans main (PR #3, b4e92e9), déploiement GitHub Pages réussi, page Mon espace vérifiée en ligne | rapport, README | 201 verts (inchangé) | voir journal git | — | oui (main) |
 
 ## Ce que fait l'étape 4
 
@@ -44,3 +45,15 @@ migration attend l'accord d'Oscar.
 - Les tags ne peuvent pas être poussés depuis cet environnement (refus du proxy) : ils restent locaux.
 - `npm audit` signale 2 failles dans des outils de développement (cross-spawn, minimatch), déjà présentes avant
   cette étape, sans effet sur le site publié.
+
+## Ce que fait l'étape 6 (mise en ligne, 14/12/2026)
+
+- Les 5 mises à jour de la base sont appliquées sur le projet Supabase en ligne, chacune avec l'accord d'Oscar :
+  `ie_chat`, `ie_numeros_paiement_proprietaire`, `ie_liberation_stock`, `ie_livraison_suivi`,
+  `ie_double_authentification`. Avant la 700 : aucune commande Mobile Money en attente ; avant la 900 : aucun
+  membre de l'administration n'avait encore de double authentification, donc personne n'est bloqué.
+- La branche est fusionnée dans `main` (PR #3) ; le déploiement GitHub Pages a réussi et la page « Mon espace »
+  s'affiche sur https://oscarmulume.github.io/Import-export-/compte/.
+- Le site publié reste en **mode démonstration** tant que les variables `NEXT_PUBLIC_SUPABASE_URL` et
+  `NEXT_PUBLIC_SUPABASE_ANON_KEY` ne sont pas ajoutées dans les variables Actions du dépôt (réglage d'Oscar),
+  puis le workflow relancé.
