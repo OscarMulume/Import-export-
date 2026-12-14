@@ -12,10 +12,27 @@ function initials(name: string): string {
 export function ProductVisual({
   product,
   className = "",
+  priority = false,
 }: {
-  product: Product;
+  product: Pick<Product, "name" | "tone" | "imageUrl">;
   className?: string;
+  priority?: boolean;
 }) {
+  if (product.imageUrl) {
+    return (
+      <div className={`relative overflow-hidden bg-surface-alt ${className}`}>
+        {/* eslint-disable-next-line @next/next/no-img-element -- site statique : pas d’optimiseur d’images Next */}
+        <img
+          src={product.imageUrl}
+          alt={product.name}
+          loading={priority ? "eager" : "lazy"}
+          decoding="async"
+          className="h-full w-full object-cover"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       aria-hidden="true"
@@ -29,7 +46,7 @@ export function ProductVisual({
         {initials(product.name)}
       </span>
       <span className="absolute bottom-3 left-3 rounded-full bg-black/25 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white/90">
-        Visuel temporaire
+        Photo à venir
       </span>
     </div>
   );

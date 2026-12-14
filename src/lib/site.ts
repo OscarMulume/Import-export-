@@ -15,6 +15,10 @@ export const navigation = [
   { href: "/aide", label: "Aide" },
 ] as const;
 
+export function isCategorySlug(value: string): value is CategorySlug {
+  return categories.some((category) => category.slug === value);
+}
+
 export const categories = [
   {
     slug: "vetements",
@@ -30,6 +34,11 @@ export const categories = [
     slug: "electronique",
     label: "Électronique",
     description: "Audio, charge, accessoires téléphone et maison.",
+  },
+  {
+    slug: "autres",
+    label: "Autres articles",
+    description: "Arrivages divers, selon les commandes du fournisseur.",
   },
 ] as const;
 

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { demoProducts } from "./catalogue";
+import { demoZones } from "./store/kinshasa";
 import {
   buildOrder,
+  nextStatuses,
+  phoneKey,
   generateOrderReference,
   isOrderStatus,
   orderStatusLabel,
@@ -10,7 +14,7 @@ import {
 const validCustomer = {
   name: "Awa Kabila",
   phone: "+243 810 000 000",
-  city: "Kinshasa",
+  commune: "Gombe",
   address: "Avenue du Commerce, numéro 10",
 };
 
@@ -23,7 +27,7 @@ describe("validateCustomer", () => {
     const errors = validateCustomer({});
     expect(errors.name).toBeTruthy();
     expect(errors.phone).toBeTruthy();
-    expect(errors.city).toBeTruthy();
+    expect(errors.commune).toBeTruthy();
     expect(errors.address).toBeTruthy();
   });
 
@@ -56,7 +60,10 @@ describe("buildOrder", () => {
         { productId: "vet-001", quantity: 2 },
         { productId: "ele-003", quantity: 1 },
       ],
+      products: demoProducts,
+      zone: demoZones[0],
       paymentMethod: "mpesa",
+      demo: false,
       now: new Date(2026, 10, 27),
       random: () => 0,
     });
@@ -65,7 +72,10 @@ describe("buildOrder", () => {
     expect(order.demo).toBe(true);
     expect(order.reference).toBe("IE-20261127-0000");
     expect(order.items).toHaveLength(2);
-    expect(order.totals).toEqual({ usd: 26, cdf: 73000 });
+    expect(order.subtotal).toEqual({ usd: 26, cdf: 73000 });
+    expect(order.delivery).toEqual({ usd: 2, cdf: 5600 });
+    expect(order.totals).toEqual({ usd: 28, cdf: 78600 });
+    expect(order.zone).toEqual({ id: "centre", name: "Centre" });
     expect(order.paymentMethod).toBe("mpesa");
   });
 
@@ -74,7 +84,10 @@ describe("buildOrder", () => {
       buildOrder({
         customer: validCustomer,
         lines: [],
+        products: demoProducts,
+        zone: demoZones[0],
         paymentMethod: "mpesa",
+        demo: true,
       }),
     ).toThrow();
   });
@@ -86,6 +99,20 @@ describe("statuts", () => {
     expect(orderStatusLabel("awaiting_confirmation")).toBe("Paiement à confirmer");
     expect(orderStatusLabel("paid")).toBe("Payée");
     expect(orderStatusLabel("cancelled")).toBe("Annulée");
+  });
+
+  it("refuse une commune hors de Kinshasa", () => {
+    expect(validateCustomer({ ...validCustomer, commune: "Lubumbashi" }).commune).toBeTruthy();
+  });
+
+  it("compare les téléphones quel que soit le format", () => {
+    expect(phoneKey("+243 81 000 0001")).toBe(phoneKey("0810000001"));
+  });
+
+  it("fige une commande annulée ou livrée", () => {
+    expect(nextStatuses("cancelled")).toEqual([]);
+    expect(nextStatuses("delivered")).toEqual([]);
+    expect(nextStatuses("pending_payment")).toContain("paid");
   });
 
   it("reconnaît les statuts valides", () => {

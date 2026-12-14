@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { productHref } from "@/components/product-card";
 import { ProductVisual } from "@/components/product-visual";
+import { stockIssues } from "@/lib/cart";
 import { useCart } from "@/lib/cart-context";
 import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 
 export function CartView() {
   const { resolved, totals, ready, count, setQuantity, remove, clear } = useCart();
+  const issues = stockIssues(resolved);
 
   if (!ready) {
     return <p className="mt-6 text-sm text-muted">Chargement du panier…</p>;
@@ -32,7 +35,7 @@ export function CartView() {
         {resolved.map(({ product, quantity, lineTotal }) => (
           <li key={product.id} className="card flex gap-3 p-3">
             <Link
-              href={`/produit/${product.slug}`}
+              href={productHref(product)}
               className="w-24 shrink-0 overflow-hidden rounded-xl"
               aria-label={`Voir ${product.name}`}
             >
@@ -41,13 +44,22 @@ export function CartView() {
 
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <Link href={`/produit/${product.slug}`} className="font-semibold hover:underline">
+                <Link href={productHref(product)} className="font-semibold hover:underline">
                   {product.name}
                 </Link>
-                <span className="badge bg-warning/10 text-warning">Prix démo</span>
+                {product.demo ? (
+                  <span className="badge bg-warning/10 text-warning">Prix démo</span>
+                ) : null}
               </div>
               <p className="text-xs text-muted">{formatDualPrice(product.price)} l’unité</p>
               <p className="text-sm font-semibold">{formatDualPrice(lineTotal)}</p>
+              {quantity > product.stock ? (
+                <p className="text-xs text-danger">
+                  {product.stock === 0
+                    ? "Cet article est en rupture de stock : retirez-le pour commander."
+                    : `Seulement ${product.stock} disponible${product.stock > 1 ? "s" : ""}.`}
+                </p>
+              ) : null}
 
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <div className="flex items-center gap-1 rounded-full border border-line p-1">
@@ -67,6 +79,7 @@ export function CartView() {
                     type="button"
                     className="grid h-8 w-8 place-items-center rounded-full text-lg leading-none hover:bg-surface-alt"
                     onClick={() => setQuantity(product.id, quantity + 1)}
+                    disabled={quantity >= product.stock}
                     aria-label={`Augmenter la quantité de ${product.name}`}
                   >
                     +
@@ -106,11 +119,17 @@ export function CartView() {
           <span className="font-semibold">{formatCdf(totals.cdf)}</span>
         </div>
         <p className="text-xs text-muted">
-          Les deux devises sont affichées. La devise de paiement est choisie à l’étape suivante.
+          Les frais de livraison s’ajoutent selon votre commune, à l’étape suivante.
         </p>
-        <Link href="/commande" className="btn btn-primary w-full">
-          Passer commande
-        </Link>
+        {issues.length > 0 ? (
+          <p className="text-xs text-danger" role="alert">
+            Ajustez les quantités signalées en rouge avant de commander.
+          </p>
+        ) : (
+          <Link href="/commande" className="btn btn-primary w-full">
+            Passer commande
+          </Link>
+        )}
         <p className="text-center text-xs text-muted">
           Aucun paiement n’est effectué sur cette page. Le statut « payé » n’apparaît qu’après
           confirmation réelle.

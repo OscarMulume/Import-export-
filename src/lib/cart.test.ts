@@ -8,7 +8,9 @@ import {
   removeLine,
   resolveCart,
   setLineQuantity,
+  stockIssues,
 } from "./cart";
+import { demoProducts } from "./catalogue";
 
 describe("addLine", () => {
   it("ajoute une nouvelle ligne", () => {
@@ -54,7 +56,7 @@ describe("resolveCart et cartTotals", () => {
     const resolved = resolveCart([
       { productId: "vet-001", quantity: 2 },
       { productId: "inconnu", quantity: 1 },
-    ]);
+    ], demoProducts);
     expect(resolved).toHaveLength(1);
     expect(resolved[0].product.id).toBe("vet-001");
     expect(resolved[0].lineTotal).toEqual({ usd: 17, cdf: 48000 });
@@ -65,8 +67,19 @@ describe("resolveCart et cartTotals", () => {
       cartTotals([
         { productId: "vet-001", quantity: 1 },
         { productId: "ele-003", quantity: 2 },
-      ]),
+      ], demoProducts),
     ).toEqual({ usd: 26.5, cdf: 74000 });
+  });
+
+  it("ignore les produits retirés de la vente", () => {
+    const products = demoProducts.map((p) => (p.id === "vet-001" ? { ...p, active: false } : p));
+    expect(resolveCart([{ productId: "vet-001", quantity: 1 }], products)).toEqual([]);
+  });
+
+  it("signale les quantités au-delà du stock", () => {
+    const products = demoProducts.map((p) => (p.id === "vet-001" ? { ...p, stock: 1 } : p));
+    const resolved = resolveCart([{ productId: "vet-001", quantity: 3 }], products);
+    expect(stockIssues(resolved)).toEqual([{ productId: "vet-001", name: "T-shirt coton unisexe", available: 1 }]);
   });
 });
 
@@ -80,7 +93,10 @@ describe("parseCart", () => {
         { productId: "acc-001", quantity: "3" },
         null,
       ]),
-    ).toEqual([{ productId: "vet-001", quantity: 2 }]);
+    ).toEqual([
+      { productId: "vet-001", quantity: 2 },
+      { productId: "inconnu", quantity: 1 },
+    ]);
   });
 
   it("renvoie un panier vide pour une valeur non tableau", () => {

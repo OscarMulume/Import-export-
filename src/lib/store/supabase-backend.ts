@@ -1,0 +1,701 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Product } from "../catalogue";
+import { isOrderStatus, type Order, type OrderStatus } from "../order";
+import { isPaymentMethodId } from "../payment";
+import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
+import {
+  isPurchaseStatus,
+  isSupplierChannel,
+  isTransportMode,
+  validatePurchase,
+  validateSupplier,
+  validateSupplierMessage,
+  type Purchase,
+  type PurchaseDraft,
+  type PurchaseStatus,
+  type Supplier,
+  type SupplierDraft,
+  type SupplierMessage,
+  type SupplierMessageDraft,
+} from "../purchases";
+import { isCategorySlug } from "../site";
+import { defaultSettings } from "./defaults";
+import {
+  StoreError,
+  type AdminRole,
+  type AdminSession,
+  type DeliveryZone,
+  type PaymentGatewayId,
+  type PlaceOrderInput,
+  type ProductDraft,
+  type StockReason,
+  type StoreBackend,
+  type StoreSettings,
+  type StoreSnapshot,
+  type TeamMember,
+} from "./types";
+
+export const PRODUCT_IMAGES_BUCKET = "ie-produits";
+
+type Row = Record<string, unknown>;
+
+function num(value: unknown): number {
+  const n = typeof value === "string" ? Number(value) : (value as number);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function mapSlideRow(row: Row): PromoSlide {
+  return {
+    id: str(row.id),
+    title: str(row.title),
+    subtitle: str(row.subtitle),
+    imageUrl: str(row.image_url) || null,
+    productId: str(row.product_id) || null,
+    position: num(row.position),
+    active: row.active === true,
+  };
+}
+
+function mapMessageRow(row: Row): SupplierMessage {
+  return {
+    id: str(row.id),
+    supplierId: str(row.supplier_id),
+    direction: row.direction === "in" ? "in" : "out",
+    channel: isSupplierChannel(row.channel) ? row.channel : "other",
+    body: str(row.body),
+    createdBy: str(row.created_by) || null,
+    createdAt: str(row.created_at),
+  };
+}
+
+export function mapProductRow(row: Row): Product {
+  const category = str(row.category);
+  return {
+    id: str(row.id),
+    slug: str(row.slug),
+    name: str(row.name),
+    category: isCategorySlug(category) ? category : "autres",
+    description: str(row.description),
+    price: { usd: num(row.price_usd), cdf: num(row.price_cdf) },
+    stock: Math.max(0, Math.floor(num(row.stock))),
+    active: row.active === true,
+    imageUrl: str(row.image_url) || undefined,
+    demo: row.demo === true,
+    tone: { from: str(row.tone_from) || "#334155", to: str(row.tone_to) || "#0ea5e9" },
+  };
+}
+
+export function mapZoneRow(row: Row): DeliveryZone {
+  return {
+    id: str(row.id),
+    name: str(row.name),
+    communes: Array.isArray(row.communes) ? row.communes.filter((c): c is string => typeof c === "string") : [],
+    fee: { usd: num(row.fee_usd), cdf: num(row.fee_cdf) },
+    eta: str(row.eta),
+    active: row.active === true,
+    demo: row.demo === true,
+  };
+}
+
+export function mapSettingsRow(row: Row | null): StoreSettings {
+  const defaults = defaultSettings();
+  if (!row) return defaults;
+  return {
+    shopName: str(row.shop_name) || defaults.shopName,
+    demoMode: row.demo_mode !== false,
+    cashOnDelivery: row.cash_on_delivery !== false,
+    contactPhone: str(row.contact_phone),
+    whatsappNumber: str(row.whatsapp_number) || defaults.whatsappNumber,
+    mobileMoney: {
+      mpesa: str(row.mpesa_number) || defaults.mobileMoney.mpesa,
+      airtel: str(row.airtel_number) || defaults.mobileMoney.airtel,
+      orange: str(row.orange_number) || defaults.mobileMoney.orange,
+      afrimoney: str(row.afrimoney_number) || defaults.mobileMoney.afrimoney,
+    },
+    exchangeRateCdf: num(row.exchange_rate_cdf),
+    onlinePayment: row.online_payment === true,
+    paymentGateway: isGatewayId(row.payment_gateway) ? row.payment_gateway : "none",
+  };
+}
+
+function isGatewayId(value: unknown): value is PaymentGatewayId {
+  return value === "none" || value === "pawapay" || value === "flexpay";
+}
+
+export function mapSupplierRow(value: unknown): Supplier {
+  const r = (value && typeof value === "object" ? value : {}) as Row;
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    country: str(r.country) || "Chine",
+    city: str(r.city),
+    contactName: str(r.contact_name),
+    phone: str(r.phone),
+    wechat: str(r.wechat),
+    email: str(r.email),
+    website: str(r.website),
+    products: str(r.products),
+    paymentTerms: str(r.payment_terms),
+    notes: str(r.notes),
+    active: r.active !== false,
+  };
+}
+
+export function mapTeam(value: unknown): TeamMember[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((m): m is Row => Boolean(m) && typeof m === "object")
+    .map((m) => ({
+      email: str(m.email),
+      role: (m.role === "owner" ? "owner" : "admin") as AdminRole,
+      confirmed: m.confirmed === true,
+    }));
+}
+
+function money(value: unknown): { usd: number; cdf: number } {
+  const v = (value ?? {}) as Row;
+  return { usd: num(v.usd), cdf: num(v.cdf) };
+}
+
+/** Commande au format JSON renvoyé par les fonctions SQL (ie_order_json). */
+export function mapOrderJson(value: unknown): Order {
+  const o = (value ?? {}) as Row;
+  const customer = (o.customer ?? {}) as Row;
+  const zone = (o.zone ?? {}) as Row;
+  const status = str(o.status);
+  const method = str(o.paymentMethod);
+  return {
+    reference: str(o.reference),
+    createdAt: str(o.createdAt),
+    customer: {
+      name: str(customer.name),
+      phone: str(customer.phone),
+      commune: str(customer.commune),
+      address: str(customer.address),
+      email: str(customer.email) || undefined,
+      notes: str(customer.notes) || undefined,
+    },
+    zone: { id: str(zone.id), name: str(zone.name) },
+    items: (Array.isArray(o.items) ? o.items : []).map((item: Row) => ({
+      productId: str(item.productId),
+      name: str(item.name),
+      quantity: num(item.quantity),
+      unit: money(item.unit),
+      lineTotal: money(item.lineTotal),
+    })),
+    subtotal: money(o.subtotal),
+    delivery: money(o.delivery),
+    totals: money(o.totals),
+    paymentMethod: isPaymentMethodId(method) ? method : "cash",
+    status: isOrderStatus(status) ? status : "pending_payment",
+    demo: o.demo === true,
+    adminNote: str(o.adminNote) || undefined,
+  };
+}
+
+/** Commande lue directement dans les tables (vue administrateur). */
+export function mapOrderRow(row: Row): Order {
+  const items = Array.isArray(row.ie_order_items) ? (row.ie_order_items as Row[]) : [];
+  const status = str(row.status);
+  const method = str(row.payment_method);
+  return {
+    reference: str(row.reference),
+    createdAt: str(row.created_at),
+    customer: {
+      name: str(row.customer_name),
+      phone: str(row.customer_phone),
+      commune: str(row.commune),
+      address: str(row.address),
+      email: str(row.customer_email) || undefined,
+      notes: str(row.notes) || undefined,
+    },
+    zone: { id: str(row.zone_id), name: str(row.zone_name) },
+    items: items
+      .slice()
+      .sort((a, b) => num(a.id) - num(b.id))
+      .map((item) => ({
+        productId: str(item.product_id),
+        name: str(item.name),
+        quantity: num(item.quantity),
+        unit: { usd: num(item.unit_usd), cdf: num(item.unit_cdf) },
+        lineTotal: { usd: num(item.line_usd), cdf: num(item.line_cdf) },
+      })),
+    subtotal: { usd: num(row.subtotal_usd), cdf: num(row.subtotal_cdf) },
+    delivery: { usd: num(row.delivery_usd), cdf: num(row.delivery_cdf) },
+    totals: { usd: num(row.total_usd), cdf: num(row.total_cdf) },
+    paymentMethod: isPaymentMethodId(method) ? method : "cash",
+    status: isOrderStatus(status) ? status : "pending_payment",
+    demo: row.demo === true,
+    adminNote: str(row.admin_note) || undefined,
+  };
+}
+
+export function mapPurchaseJson(value: unknown): Purchase {
+  const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const lines = Array.isArray(v.lines) ? v.lines : [];
+  const status = str(v.status);
+  return {
+    reference: str(v.reference),
+    supplier: str(v.supplier),
+    orderedOn: str(v.orderedOn).slice(0, 10),
+    status: isPurchaseStatus(status) ? status : "draft",
+    shippingUsd: num(v.shippingUsd),
+    customsUsd: num(v.customsUsd),
+    otherUsd: num(v.otherUsd),
+    notes: str(v.notes),
+    createdAt: str(v.createdAt),
+    receivedAt: v.receivedAt ? str(v.receivedAt) : null,
+    supplierId: v.supplierId ? str(v.supplierId) : null,
+    shipping: {
+      mode: isTransportMode(v.transportMode) ? v.transportMode : null,
+      forwarder: str(v.forwarder),
+      trackingNumber: str(v.trackingNumber),
+      shippedOn: str(v.shippedOn).slice(0, 10),
+      expectedOn: str(v.expectedOn).slice(0, 10),
+      customsDeclaration: str(v.customsDeclaration),
+      customsAgent: str(v.customsAgent),
+    },
+    lines: lines.map((raw) => {
+      const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      return {
+        productId: l.productId ? str(l.productId) : null,
+        label: str(l.label),
+        quantity: num(l.quantity),
+        unitCostUsd: num(l.unitCostUsd),
+      };
+    }),
+  };
+}
+
+export function mapPurchaseRow(row: Record<string, unknown>): Purchase {
+  const items = Array.isArray(row.ie_purchase_items) ? (row.ie_purchase_items as Record<string, unknown>[]) : [];
+  return mapPurchaseJson({
+    reference: row.reference,
+    supplier: row.supplier,
+    orderedOn: row.ordered_on,
+    status: row.status,
+    shippingUsd: row.shipping_usd,
+    customsUsd: row.customs_usd,
+    otherUsd: row.other_usd,
+    notes: row.notes,
+    createdAt: row.created_at,
+    receivedAt: row.received_at,
+    supplierId: row.supplier_id,
+    transportMode: row.transport_mode,
+    forwarder: row.forwarder,
+    trackingNumber: row.tracking_number,
+    shippedOn: row.shipped_on,
+    expectedOn: row.expected_on,
+    customsDeclaration: row.customs_declaration,
+    customsAgent: row.customs_agent,
+    lines: [...items]
+      .sort((a, b) => num(a.id) - num(b.id))
+      .map((i) => ({
+        productId: i.product_id,
+        label: i.label,
+        quantity: i.quantity,
+        unitCostUsd: i.unit_cost_usd,
+      })),
+  });
+}
+
+/** Traduit les erreurs de la base en messages clairs pour le client. */
+export function toStoreError(error: unknown): StoreError {
+  if (error instanceof StoreError) return error;
+  const message = error && typeof error === "object" && "message" in error ? String(error.message) : "";
+
+  if (/OUT_OF_STOCK:?(.*)/.test(message)) {
+    const name = message.split("OUT_OF_STOCK:")[1]?.trim();
+    return new StoreError(
+      "OUT_OF_STOCK",
+      name ? `Stock insuffisant pour « ${name} ». Réduisez la quantité.` : "Stock insuffisant.",
+    );
+  }
+  if (message.includes("PRODUCT_UNAVAILABLE"))
+    return new StoreError("PRODUCT_UNAVAILABLE", "Un article n’est plus disponible. Mettez à jour votre panier.");
+  if (message.includes("UNKNOWN_COMMUNE"))
+    return new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
+  if (message.includes("CASH_DISABLED"))
+    return new StoreError("CASH_DISABLED", "Le paiement à la livraison est désactivé pour le moment.");
+  if (message.includes("TOO_MANY_ORDERS"))
+    return new StoreError("TOO_MANY_ORDERS", "Trop de commandes avec ce numéro. Réessayez dans une heure.");
+  if (message.includes("EMPTY_CART")) return new StoreError("EMPTY_CART", "Le panier est vide.");
+  if (message.includes("INVALID_EMAIL") && !message.includes("INVALID_EMAIL_ADDRESS"))
+    return new StoreError("INVALID_CUSTOMER", "Cette adresse e-mail n’est pas valide.");
+  if (/INVALID_(NAME|PHONE|EMAIL|ADDRESS|NOTES)/.test(message))
+    return new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+  if (message.includes("ORDER_NOT_UPDATABLE") || message.includes("ORDER_NOT_FOUND"))
+    return new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
+  if (message.includes("PURCHASE_LOCKED"))
+    return new StoreError("UNKNOWN", "Cet achat est arrivé ou annulé : il ne peut plus être modifié.");
+  if (message.includes("INVALID_TRANSITION"))
+    return new StoreError("UNKNOWN", "Un achat ne peut pas revenir à une étape précédente.");
+  if (message.includes("EMPTY_PURCHASE")) return new StoreError("UNKNOWN", "Ajoutez au moins un article.");
+  if (message.includes("PURCHASE_NOT_FOUND")) return new StoreError("NOT_FOUND", "Achat introuvable.");
+  if (message.includes("OWNER_ONLY"))
+    return new StoreError("FORBIDDEN", "Seul le propriétaire de la boutique peut régler le paiement en ligne.");
+  if (message.includes("GATEWAY_REQUIRED"))
+    return new StoreError("UNKNOWN", "Choisissez d’abord l’agrégateur de paiement.");
+  if (message.includes("CANNOT_REMOVE_OWNER"))
+    return new StoreError("UNKNOWN", "Le propriétaire ne peut pas être retiré de l’équipe.");
+  if (message.includes("SUPPLIER_NOT_FOUND")) return new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+  if (message.includes("FORBIDDEN") || /permission denied|row-level security/i.test(message))
+    return new StoreError("FORBIDDEN", "Accès réservé à l’administrateur de la boutique.");
+  if (/Failed to fetch|NetworkError|network/i.test(message))
+    return new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+  if (message.includes("Invalid login credentials"))
+    return new StoreError("FORBIDDEN", "E-mail ou mot de passe incorrect.");
+  if (message.includes("Email not confirmed"))
+    return new StoreError("FORBIDDEN", "Confirmez d’abord votre adresse e-mail (lien reçu par e-mail).");
+  return new StoreError("UNKNOWN", message || "Une erreur est survenue. Réessayez.");
+}
+
+export function createSupabaseBackend(url: string, anonKey: string): StoreBackend {
+  const client: SupabaseClient = createClient(url, anonKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
+
+  async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    const { data, error } = await client.rpc(name, args);
+    if (error) throw toStoreError(error);
+    return data as T;
+  }
+
+  function returnUrl(): string | undefined {
+    if (typeof window === "undefined") return undefined;
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  /** Session de l'équipe : rôle lu en base, qui exige une adresse confirmée. */
+  async function sessionFor(
+    user: { email?: string | null; email_confirmed_at?: string | null } | null,
+  ): Promise<AdminSession | null> {
+    const email = user?.email;
+    if (!email) return null;
+    const emailConfirmed = Boolean(user?.email_confirmed_at);
+    const role = emailConfirmed ? await rpc<string | null>("ie_admin_role", {}) : null;
+    const known: AdminRole | null = role === "owner" || role === "admin" ? role : null;
+    return { email, isAdmin: known !== null, role: known, emailConfirmed };
+  }
+
+  const backend: StoreBackend = {
+    kind: "supabase",
+
+    async loadSnapshot(): Promise<StoreSnapshot> {
+      const [products, zones, settings, slides] = await Promise.all([
+        client.from("ie_products").select("*").order("sort").order("name"),
+        client.from("ie_delivery_zones").select("*").order("sort"),
+        client.from("ie_settings").select("*").eq("id", 1).maybeSingle(),
+        client.from("ie_promo_slides").select("*").order("position").limit(50),
+      ]);
+      const error = products.error ?? zones.error ?? settings.error;
+      if (error) throw toStoreError(error);
+      return {
+        products: (products.data ?? []).map(mapProductRow),
+        // Sans la table (migration pas encore appliquée), la boutique marche sans carrousel.
+        slides: slides.error ? [] : (slides.data ?? []).map(mapSlideRow),
+        zones: (zones.data ?? []).map(mapZoneRow),
+        settings: mapSettingsRow(settings.data),
+      };
+    },
+
+    async placeOrder(input: PlaceOrderInput) {
+      const data = await rpc<unknown>("ie_place_order", {
+        p_customer: {
+          name: input.customer.name.trim(),
+          phone: input.customer.phone.trim(),
+          email: input.customer.email?.trim() || null,
+          commune: input.customer.commune.trim(),
+          address: input.customer.address.trim(),
+          notes: input.customer.notes?.trim() || null,
+        },
+        p_items: input.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
+        p_payment_method: input.paymentMethod,
+      });
+      return mapOrderJson(data);
+    },
+
+    async trackOrder(reference, phone) {
+      const data = await rpc<unknown>("ie_track_order", { p_reference: reference, p_phone: phone });
+      return data ? mapOrderJson(data) : null;
+    },
+
+    async declarePayment(reference, phone) {
+      return mapOrderJson(await rpc<unknown>("ie_declare_payment", { p_reference: reference, p_phone: phone }));
+    },
+
+    async getSession() {
+      const { data } = await client.auth.getSession();
+      return sessionFor(data.session?.user ?? null);
+    },
+
+    async signIn(email, password) {
+      const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) throw toStoreError(error);
+      return (await sessionFor(data.user)) ?? { email, isAdmin: false, role: null, emailConfirmed: false };
+    },
+
+    async signUp(email, password) {
+      const { data, error } = await client.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { emailRedirectTo: returnUrl() },
+      });
+      if (error) throw toStoreError(error);
+      return { needsConfirmation: !data.session };
+    },
+
+    async signInWithGoogle() {
+      const { error } = await client.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: returnUrl(), queryParams: { prompt: "select_account" } },
+      });
+      if (error) throw toStoreError(error);
+    },
+
+    async sendSignInLink(email) {
+      const { error } = await client.auth.signInWithOtp({
+        email: email.trim(),
+        options: { emailRedirectTo: returnUrl() },
+      });
+      if (error) throw toStoreError(error);
+    },
+
+    async signOut() {
+      await client.auth.signOut();
+    },
+
+    async listOrders() {
+      const { data, error } = await client
+        .from("ie_orders")
+        .select("*, ie_order_items(*)")
+        .order("created_at", { ascending: false })
+        .limit(300);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapOrderRow);
+    },
+
+    async setOrderStatus(reference: string, status: OrderStatus, note?: string) {
+      return mapOrderJson(
+        await rpc<unknown>("ie_set_order_status", {
+          p_reference: reference,
+          p_status: status,
+          p_note: note?.trim() || null,
+        }),
+      );
+    },
+
+    async saveProduct(draft: ProductDraft) {
+      const fields = {
+        slug: draft.slug,
+        name: draft.name.trim(),
+        category: draft.category,
+        description: draft.description.trim(),
+        price_usd: draft.price.usd,
+        price_cdf: draft.price.cdf,
+        active: draft.active,
+        image_url: draft.imageUrl || null,
+        tone_from: draft.tone.from,
+        tone_to: draft.tone.to,
+        demo: draft.demo,
+      };
+      if (draft.id) {
+        const { data, error } = await client.from("ie_products").update(fields).eq("id", draft.id).select().single();
+        if (error) throw toStoreError(error);
+        return mapProductRow(data);
+      }
+      const { data, error } = await client.from("ie_products").insert(fields).select().single();
+      if (error) throw toStoreError(error);
+      const created = mapProductRow(data);
+      const initial = Math.floor(draft.initialStock ?? 0);
+      if (initial > 0) {
+        created.stock = await backend.adjustStock(created.id, initial, "restock", "Stock initial");
+      }
+      return created;
+    },
+
+    async adjustStock(productId: string, delta: number, reason: StockReason, note?: string) {
+      return rpc<number>("ie_adjust_stock", {
+        p_product_id: productId,
+        p_delta: delta,
+        p_reason: reason,
+        p_note: note?.trim() || null,
+      });
+    },
+
+    async uploadImage(file: Blob, slug: string) {
+      const extension = file.type === "image/webp" ? "webp" : file.type === "image/png" ? "png" : "jpg";
+      const path = `${slug || "produit"}-${Date.now()}.${extension}`;
+      const { error } = await client.storage
+        .from(PRODUCT_IMAGES_BUCKET)
+        .upload(path, file, { contentType: file.type || "image/jpeg", cacheControl: "31536000", upsert: false });
+      if (error) throw toStoreError(error);
+      return client.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path).data.publicUrl;
+    },
+
+    async saveZone(zone: DeliveryZone) {
+      const { data, error } = await client
+        .from("ie_delivery_zones")
+        .update({
+          name: zone.name.trim(),
+          fee_usd: zone.fee.usd,
+          fee_cdf: zone.fee.cdf,
+          eta: zone.eta.trim(),
+          active: zone.active,
+          demo: zone.demo,
+        })
+        .eq("id", zone.id)
+        .select()
+        .single();
+      if (error) throw toStoreError(error);
+      return mapZoneRow(data);
+    },
+
+    async saveSettings(settings: StoreSettings) {
+      const { data, error } = await client
+        .from("ie_settings")
+        .update({
+          shop_name: settings.shopName.trim(),
+          demo_mode: settings.demoMode,
+          cash_on_delivery: settings.cashOnDelivery,
+          contact_phone: settings.contactPhone.trim(),
+          whatsapp_number: settings.whatsappNumber.trim(),
+          mpesa_number: settings.mobileMoney.mpesa.trim(),
+          airtel_number: settings.mobileMoney.airtel.trim(),
+          orange_number: settings.mobileMoney.orange.trim(),
+          afrimoney_number: settings.mobileMoney.afrimoney.trim(),
+          exchange_rate_cdf: settings.exchangeRateCdf,
+          online_payment: settings.onlinePayment,
+          payment_gateway: settings.paymentGateway,
+        })
+        .eq("id", 1)
+        .select()
+        .single();
+      if (error) throw toStoreError(error);
+      return mapSettingsRow(data);
+    },
+
+    async listPurchases() {
+      const { data, error } = await client
+        .from("ie_purchases")
+        .select("*, ie_purchase_items(*)")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map((row) => mapPurchaseRow(row as Record<string, unknown>));
+    },
+
+    async savePurchase(draft: PurchaseDraft) {
+      const errors = validatePurchase(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      return mapPurchaseJson(
+        await rpc<unknown>("ie_save_purchase", {
+          p: {
+            reference: draft.reference,
+            supplier: draft.supplier.trim(),
+            orderedOn: draft.orderedOn,
+            shippingUsd: draft.shippingUsd,
+            customsUsd: draft.customsUsd,
+            otherUsd: draft.otherUsd,
+            notes: draft.notes.trim(),
+            supplierId: draft.supplierId || null,
+            transportMode: draft.shipping?.mode ?? null,
+            forwarder: draft.shipping?.forwarder.trim() ?? "",
+            trackingNumber: draft.shipping?.trackingNumber.trim() ?? "",
+            shippedOn: draft.shipping?.shippedOn || null,
+            expectedOn: draft.shipping?.expectedOn || null,
+            customsDeclaration: draft.shipping?.customsDeclaration.trim() ?? "",
+            customsAgent: draft.shipping?.customsAgent.trim() ?? "",
+            lines: draft.lines.map((l) => ({ ...l, label: l.label.trim() })),
+          },
+        }),
+      );
+    },
+
+    async setPurchaseStatus(reference: string, status: PurchaseStatus) {
+      return mapPurchaseJson(await rpc<unknown>("ie_set_purchase_status", { p_reference: reference, p_status: status }));
+    },
+
+    async listSuppliers() {
+      const { data, error } = await client.from("ie_suppliers").select("*").order("name").limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapSupplierRow);
+    },
+
+    async saveSupplier(draft: SupplierDraft) {
+      const errors = validateSupplier(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      return mapSupplierRow(await rpc<unknown>("ie_save_supplier", { p: draft }));
+    },
+
+    async listTeam() {
+      return mapTeam(await rpc<unknown>("ie_list_admins", {}));
+    },
+
+    async addTeamMember(email: string) {
+      return mapTeam(await rpc<unknown>("ie_add_admin", { p_email: email.trim() }));
+    },
+
+    async removeTeamMember(email: string) {
+      return mapTeam(await rpc<unknown>("ie_remove_admin", { p_email: email }));
+    },
+
+    async listSupplierMessages(supplierId: string) {
+      const { data, error } = await client
+        .from("ie_supplier_messages")
+        .select("*")
+        .eq("supplier_id", supplierId)
+        .order("created_at")
+        .limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapMessageRow);
+    },
+
+    async addSupplierMessage(draft: SupplierMessageDraft) {
+      const errors = validateSupplierMessage(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const { data, error } = await client
+        .from("ie_supplier_messages")
+        .insert({
+          supplier_id: draft.supplierId,
+          direction: draft.direction,
+          channel: draft.channel,
+          body: draft.body.trim(),
+        })
+        .select()
+        .single();
+      if (error) throw toStoreError(error);
+      return mapMessageRow(data);
+    },
+
+    async savePromoSlide(draft: PromoSlideDraft) {
+      const errors = validateSlide(draft);
+      if (errors.length > 0) throw new StoreError("UNKNOWN", errors[0]);
+      const fields = {
+        title: draft.title.trim(),
+        subtitle: draft.subtitle.trim(),
+        image_url: draft.imageUrl || null,
+        product_id: draft.productId || null,
+        position: Math.max(0, Math.floor(draft.position)),
+        active: draft.active,
+      };
+      const query = draft.id
+        ? client.from("ie_promo_slides").update(fields).eq("id", draft.id)
+        : client.from("ie_promo_slides").insert(fields);
+      const { data, error } = await query.select().single();
+      if (error) throw toStoreError(error);
+      return mapSlideRow(data);
+    },
+
+    async deletePromoSlide(id: string) {
+      const { error } = await client.from("ie_promo_slides").delete().eq("id", id);
+      if (error) throw toStoreError(error);
+    },
+  };
+
+  return backend;
+}

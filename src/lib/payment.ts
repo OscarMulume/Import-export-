@@ -25,9 +25,9 @@ export const logoMeta: Record<PaymentLogoId, LogoMeta> = {
   mastercard: { label: "Mastercard", tone: "#eb001b" },
 };
 
-export type PaymentMethodId = "mpesa" | "airtel" | "orange" | "afrimoney" | "card";
+export type PaymentMethodId = "mpesa" | "airtel" | "orange" | "afrimoney" | "card" | "cash";
 
-export type PaymentKind = "mobile_money" | "card";
+export type PaymentKind = "mobile_money" | "card" | "cash_on_delivery";
 
 export type PaymentMethod = {
   id: PaymentMethodId;
@@ -78,6 +78,13 @@ export const paymentMethods: PaymentMethod[] = [
     logoIds: ["flutterwave", "visa", "mastercard"],
     description: "Visa ou Mastercard via Flutterwave.",
   },
+  {
+    id: "cash",
+    label: "Paiement à la livraison",
+    kind: "cash_on_delivery",
+    logoIds: [],
+    description: "Vous payez en espèces (USD ou FC) à la réception du colis.",
+  },
 ];
 
 export function getPaymentMethod(id: PaymentMethodId): PaymentMethod | undefined {
@@ -88,14 +95,24 @@ export function isPaymentMethodId(value: string): value is PaymentMethodId {
   return paymentMethods.some((method) => method.id === value);
 }
 
-const mobileMoneyNumbers: Record<PaymentMethodId, string | undefined> = {
+const envMobileMoneyNumbers: Record<PaymentMethodId, string | undefined> = {
   mpesa: process.env.NEXT_PUBLIC_MPESA_NUMBER,
   airtel: process.env.NEXT_PUBLIC_AIRTEL_NUMBER,
   orange: process.env.NEXT_PUBLIC_ORANGE_NUMBER,
   afrimoney: process.env.NEXT_PUBLIC_AFRIMONEY_NUMBER,
   card: undefined,
+  cash: undefined,
 };
 
-export function getMobileMoneyNumber(id: PaymentMethodId): string {
-  return (mobileMoneyNumbers[id] ?? "").trim();
+/**
+ * Numéro de réception mobile money. Les réglages de la boutique (administration)
+ * priment sur les variables d'environnement. Vide = « non configuré ».
+ */
+export function getMobileMoneyNumber(
+  id: PaymentMethodId,
+  configured?: Partial<Record<PaymentMethodId, string>>,
+): string {
+  const fromSettings = configured?.[id]?.trim();
+  if (fromSettings) return fromSettings;
+  return (envMobileMoneyNumbers[id] ?? "").trim();
 }

@@ -1,12 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ProductCard } from "@/components/product-card";
-import { products } from "@/lib/catalogue";
+import { ProductGrid } from "@/components/product-grid";
 import { categories } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Catalogue",
-  description: "Vêtements, accessoires et électronique importés de Chine.",
+  description: "Vêtements, accessoires, électronique et arrivages importés de Chine, livrés à Kinshasa.",
 };
 
 export default function CataloguePage() {
@@ -20,7 +19,6 @@ export default function CataloguePage() {
             et en francs congolais (CDF / FC).
           </p>
         </div>
-        <span className="badge bg-warning/10 text-warning">Données de démonstration</span>
       </div>
 
       <div className="mt-5 flex flex-wrap gap-2">
@@ -36,16 +34,7 @@ export default function CataloguePage() {
         ))}
       </div>
 
-      <p className="mt-4 text-xs text-muted">
-        Les produits, prix et visuels ci-dessous sont des données de démonstration, à remplacer par les
-        données réelles avant l’ouverture.
-      </p>
-
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {products.map((product) => (
-          <ProductCard key={product.id} product={product} />
-        ))}
-      </div>
+      <ProductGrid />
     </section>
   );
 }

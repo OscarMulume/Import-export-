@@ -16,7 +16,7 @@ describe("answerBot", () => {
     expect(reply.text).toContain("Orange Money");
     expect(reply.text).toContain("Afrimoney");
     expect(reply.text).not.toMatch(/MTN|Moov/i);
-    expect(reply.text).toContain("confirmation réelle");
+    expect(reply.text).toContain("confirmation de la boutique");
   });
 
   it("renvoie vers le suivi de commande", () => {
@@ -26,17 +26,19 @@ describe("answerBot", () => {
 
   it("trouve un produit par mot-clé", () => {
     const reply = answerBot("je cherche un t-shirt");
-    expect(reply.links?.some((link) => link.href === "/produit/t-shirt-coton-unisexe")).toBe(true);
+    expect(
+      reply.links?.some((link) => link.href === "/produit?slug=t-shirt-coton-unisexe"),
+    ).toBe(true);
     expect(reply.text).toContain("démonstration");
   });
 
-  it("ne promet pas de délai de livraison", () => {
+  it("parle des frais par commune sans promettre de délai", () => {
     const reply = answerBot("livraison");
-    expect(reply.text).toMatch(/confirm/i);
+    expect(reply.text).toContain("communes de Kinshasa");
     expect(reply.text).not.toMatch(/\d+\s*(jours|heures|h)\b/i);
   });
 
-  it("ne donne pas de prix réel", () => {
+  it("signale les prix de démonstration", () => {
     const reply = answerBot("combien coûte un sac ?");
     expect(reply.text).toContain("démonstration");
   });

@@ -15,11 +15,21 @@ export type Product = {
   category: CategorySlug;
   description: string;
   price: Money;
-  demo: true;
+  /** Quantité disponible en stock (jamais négative). */
+  stock: number;
+  /** Un produit inactif reste en base mais n'est plus proposé à la vente. */
+  active: boolean;
+  /** Photo réelle (https). Sans photo, un visuel temporaire est affiché. */
+  imageUrl?: string;
+  /** true = produit ou prix de démonstration, à remplacer. */
+  demo: boolean;
   tone: { from: string; to: string };
 };
 
-export const products: Product[] = [
+/** Stock de départ des produits de démonstration (mode local uniquement). */
+export const DEMO_STOCK = 10;
+
+const demoSeed: Omit<Product, "stock" | "active">[] = [
   {
     id: "vet-001",
     slug: "t-shirt-coton-unisexe",
@@ -112,14 +122,31 @@ export const products: Product[] = [
   },
 ];
 
-export function getProductBySlug(slug: string): Product | undefined {
-  return products.find((product) => product.slug === slug);
+export const demoProducts: Product[] = demoSeed.map((product) => ({
+  ...product,
+  stock: DEMO_STOCK,
+  active: true,
+}));
+
+/** Catalogue de démonstration (alias historique). */
+export const products = demoProducts;
+
+export function getProductBySlug(slug: string, list: Product[] = demoProducts): Product | undefined {
+  return list.find((product) => product.slug === slug);
 }
 
-export function getProductById(id: string): Product | undefined {
-  return products.find((product) => product.id === id);
+export function getProductById(id: string, list: Product[] = demoProducts): Product | undefined {
+  return list.find((product) => product.id === id);
 }
 
-export function getProductsByCategory(category: CategorySlug): Product[] {
-  return products.filter((product) => product.category === category);
+export function getProductsByCategory(
+  category: CategorySlug,
+  list: Product[] = demoProducts,
+): Product[] {
+  return list.filter((product) => product.category === category);
+}
+
+/** Produits proposés à la vente, dans l'ordre du catalogue. */
+export function visibleProducts(list: Product[]): Product[] {
+  return list.filter((product) => product.active);
 }

@@ -59,11 +59,72 @@ Puis renseigner `NEXT_PUBLIC_PAYMENT_VERIFY_URL`. Le schéma de commandes est da
 
 Opérateurs pris en charge (RDC uniquement) : M-Pesa, Airtel Money, Orange Money, Afrimoney.
 
+**Mobile money en ligne (coupé par défaut)** : fonction Edge `supabase/functions/mobile-money`, avec
+pawaPay (M-Pesa, Airtel Money, Orange Money) ou FlexPay (les mêmes plus Afrimoney). Le client saisit son
+numéro, confirme sur son téléphone, et la commande passe « payée » seulement après confirmation de
+l'opérateur pour le montant exact. Activation réservée au propriétaire dans `/admin > Réglages`, après
+ouverture d'un compte marchand. Détails : `supabase/functions/mobile-money/README.md`.
+
+## Boutique : base de données, stock et administration
+
+Le schéma de la boutique est dans `supabase/migrations/` (tables préfixées `ie_`) :
+
+- `20261211000000_boutique.sql` : réglages, administrateurs, produits, zones de livraison de Kinshasa
+  (24 communes en 4 zones), commandes, lignes, mouvements de stock, et les fonctions
+  `ie_place_order`, `ie_track_order`, `ie_declare_payment`, `ie_set_order_status`, `ie_adjust_stock`.
+  Les totaux et le stock sont calculés **côté base** ; le navigateur ne peut ni écrire le stock ni lire
+  les commandes des autres.
+- `20261211000100_boutique_photos.sql` : stockage public `ie-produits` pour les photos (1 Mo max).
+- `20261211000200_achats.sql` : fiches fournisseurs (contacts, WeChat, conditions) et achats
+  (brouillon → commandé → payé → en transit → à la douane → arrivé), avec transport (mode, transitaire,
+  numéro de suivi, dates) et douane (déclaration, déclarant). À l'arrivée, les quantités entrent en stock une seule fois, avec un mouvement tracé. Prix
+  d'achat et marges visibles uniquement par l'administrateur.
+
+Ces migrations sont testées dans Vitest avec PGlite (`src/lib/store/boutique-sql.test.ts`). Les écrans
+d'administration et de commande sont testés avec jsdom et Testing Library.
+
+- `20261211000300_equipe_paiements.sql` : propriétaire et équipe (rôles `owner` / `admin`), réglages du
+  paiement en ligne (modifiables par le propriétaire seul) et journal des paiements mobile money.
+- `20261211000400_vitrine_messages.sql` : affiches du carrousel « meilleurs produits » de l'accueil (le
+  visiteur ne lit que les affiches actives) et journal des échanges avec chaque fournisseur (réservé à
+  l'équipe, auteur imposé par la base, aucune suppression).
+
+Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
+par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente
+dans la table des administrateurs. Le propriétaire est déclaré une seule fois dans la base :
+
+```sql
+insert into public.ie_admins (email, role) values ('adresse-du-proprietaire@gmail.com', 'owner');
+```
+
+Il ajoute ensuite son équipe dans l'onglet **Équipe** ; le propriétaire ne peut pas être retiré.
+Dans le tableau de bord Supabase : *Authentication > Sign In / Providers* : activer **Google** (identifiants
+OAuth créés dans Google Cloud) et laisser **Confirm email** activé ; ajouter l'adresse du site dans
+*URL Configuration > Redirect URLs*.
+
+Onglets : Résumé (paiements à confirmer, commandes à préparer, ventes encaissées, stock bas, argent
+engagé chez le fournisseur, marchandises attendues sous 14 jours), Fournisseurs (fiches et historique
+d'achat, bouton WhatsApp, journal des échanges), Vitrine (affiches du carrousel : ajouter, réordonner,
+masquer, retirer), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
+répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
+Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
+mobile money, WhatsApp, paiement à la livraison, mode démonstration).
+
 ## Données et sauvegarde
 
-- Sans Supabase configuré, les commandes de démonstration restent dans le navigateur (`localStorage`).
-- Avec Supabase, appliquer `supabase/schema.sql` puis renseigner les variables d'environnement.
-- Les données ne sont **pas** sauvegardées par GitHub : exporter la base avec `pg_dump` ou un export CSV.
+- Sans Supabase configuré, la boutique tourne en démonstration locale (`localStorage`).
+- Avec Supabase, appliquer les migrations puis renseigner `NEXT_PUBLIC_SUPABASE_URL` et
+  `NEXT_PUBLIC_SUPABASE_ANON_KEY` (variables du dépôt GitHub pour le déploiement).
+- Les données ne sont **pas** sauvegardées par GitHub. Export régulier conseillé :
+
+```bash
+pg_dump "$DATABASE_URL" --schema=public --table='public.ie_*' --data-only > sauvegarde-boutique.sql
+```
+
+  ou, dans le tableau de bord Supabase, Table Editor > table > Export to CSV (`ie_orders`,
+  `ie_order_items`, `ie_products`).
+- `supabase/schema.sql` est l’ancien schéma de commandes (paiement carte Flutterwave), conservé pour la
+  fonction `verify-payment` ; il n’est pas utilisé par la boutique actuelle.
 
 ## Déploiement
 
@@ -91,6 +152,7 @@ Edge Supabase reste nécessaire ; le reste du site peut rester statique.
 - Liste réelle des produits avec prix USD et CDF, et photos fournies par Oscar.
 - Clés Flutterwave (publique + secrète) et numéros mobile money.
 - Logos officiels des moyens de paiement (fichiers SVG fournis/validés).
-- Projet Supabase et schéma de commandes.
+- Frais de livraison réels par zone (valeurs de démonstration à confirmer dans /admin).
+- Choix d’un prestataire de paiement en ligne (désactivé tant qu’il n’est pas validé).
 
 © 2026 M-SEC Technology Consulting — Mulume Izuba Oscar. Tous droits réservés.

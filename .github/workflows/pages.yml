@@ -31,6 +31,11 @@ jobs:
         env:
           NEXT_OUTPUT: export
           NEXT_PUBLIC_BASE_PATH: /Import-export-
+          # Variables du dépôt (Settings > Secrets and variables > Actions > Variables).
+          # Vides = démonstration locale dans le navigateur.
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_WHATSAPP_NUMBER: ${{ vars.NEXT_PUBLIC_WHATSAPP_NUMBER }}
         run: npm run build
       - run: touch out/.nojekyll
       - uses: actions/configure-pages@v5

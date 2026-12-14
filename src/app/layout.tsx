@@ -5,6 +5,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { StoreBot } from "@/components/store-bot";
 import { CartProvider } from "@/lib/cart-context";
+import { StoreProvider } from "@/lib/store-context";
 import { site } from "@/lib/site";
 import "./globals.css";
 
@@ -56,17 +57,19 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         >
           Aller au contenu
         </a>
-        <CartProvider>
-          <div className="flex min-h-dvh flex-col">
-            <SiteHeader />
-            <DemoBanner />
-            <main id="contenu" className="flex-1 animate-fade-in">
-              {children}
-            </main>
-            <SiteFooter />
-            <StoreBot />
-          </div>
-        </CartProvider>
+        <StoreProvider>
+          <CartProvider>
+            <div className="flex min-h-dvh flex-col">
+              <SiteHeader />
+              <DemoBanner />
+              <main id="contenu" className="flex-1 animate-fade-in">
+                {children}
+              </main>
+              <SiteFooter />
+              <StoreBot />
+            </div>
+          </CartProvider>
+        </StoreProvider>
       </body>
     </html>
   );
