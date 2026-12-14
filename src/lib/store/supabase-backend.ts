@@ -3,6 +3,23 @@ import type { Product } from "../catalogue";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
+import { isValidReleaseHours } from "../stock-release";
+import {
+  isValidPosition,
+  type CourierView,
+  type DeliveryStatus,
+  type DeliveryTracking,
+  type StartedDelivery,
+} from "../delivery";
+import {
+  validateChatBody,
+  validateChatStart,
+  type ChatMessage,
+  type ChatStartInput,
+  type ChatStatus,
+  type ChatThread,
+  type CustomerChat,
+} from "../chat";
 import {
   isPurchaseStatus,
   isSupplierChannel,
@@ -57,6 +74,65 @@ function mapSlideRow(row: Row): PromoSlide {
     productId: str(row.product_id) || null,
     position: num(row.position),
     active: row.active === true,
+  };
+}
+
+function isRecord(value: unknown): value is Row {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mapChatMessageRow(row: Row): ChatMessage {
+  return {
+    id: String(row.id ?? ""),
+    threadId: str(row.thread_id),
+    sender: row.sender === "shop" ? "shop" : "customer",
+    body: str(row.body),
+    createdAt: str(row.created_at),
+  };
+}
+
+/** Réponse JSON des fonctions de chat (clés en camelCase). */
+function mapChatMessage(value: unknown): ChatMessage {
+  const row = isRecord(value) ? value : {};
+  return {
+    id: String(row.id ?? ""),
+    threadId: str(row.threadId),
+    sender: row.sender === "shop" ? "shop" : "customer",
+    body: str(row.body),
+    createdAt: str(row.createdAt),
+  };
+}
+
+function mapChatThreadRow(row: Row): ChatThread {
+  return {
+    id: str(row.id),
+    customerName: str(row.customer_name),
+    customerPhone: str(row.customer_phone),
+    status: row.status === "closed" ? "closed" : "open",
+    shopUnread: num(row.shop_unread),
+    customerUnread: num(row.customer_unread),
+    lastMessageAt: str(row.last_message_at),
+    lastPreview: str(row.last_preview),
+    createdAt: str(row.created_at),
+  };
+}
+
+export function mapCustomerChat(value: unknown): CustomerChat | null {
+  if (!isRecord(value) || !isRecord(value.thread)) return null;
+  const t = value.thread;
+  return {
+    thread: {
+      id: str(t.id),
+      customerName: str(t.customerName),
+      customerPhone: str(t.customerPhone),
+      status: t.status === "closed" ? "closed" : "open",
+      shopUnread: num(t.shopUnread),
+      customerUnread: num(t.customerUnread),
+      lastMessageAt: str(t.lastMessageAt),
+      lastPreview: str(t.lastPreview),
+      createdAt: str(t.createdAt),
+    },
+    messages: Array.isArray(value.messages) ? value.messages.map(mapChatMessage) : [],
   };
 }
 
@@ -119,6 +195,10 @@ export function mapSettingsRow(row: Row | null): StoreSettings {
     exchangeRateCdf: num(row.exchange_rate_cdf),
     onlinePayment: row.online_payment === true,
     paymentGateway: isGatewayId(row.payment_gateway) ? row.payment_gateway : "none",
+    unpaidReleaseHours:
+      typeof row.unpaid_release_hours === "number" && isValidReleaseHours(row.unpaid_release_hours)
+        ? row.unpaid_release_hours
+        : null,
   };
 }
 
@@ -321,6 +401,10 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
   if (message.includes("CASH_DISABLED"))
     return new StoreError("CASH_DISABLED", "Le paiement à la livraison est désactivé pour le moment.");
+  if (message.includes("TOO_MANY_MESSAGES"))
+    return new StoreError("TOO_MANY_MESSAGES", "Trop de messages d’un coup. Patientez quelques minutes puis réessayez.");
+  if (message.includes("INVALID_MESSAGE")) return new StoreError("UNKNOWN", "Écrivez votre message (1000 caractères au plus).");
+  if (message.includes("INVALID_NAME")) return new StoreError("UNKNOWN", "Indiquez votre nom (2 caractères minimum).");
   if (message.includes("TOO_MANY_ORDERS"))
     return new StoreError("TOO_MANY_ORDERS", "Trop de commandes avec ce numéro. Réessayez dans une heure.");
   if (message.includes("EMPTY_CART")) return new StoreError("EMPTY_CART", "Le panier est vide.");
@@ -328,6 +412,9 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("INVALID_CUSTOMER", "Cette adresse e-mail n’est pas valide.");
   if (/INVALID_(NAME|PHONE|EMAIL|ADDRESS|NOTES)/.test(message))
     return new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+  if (message.includes("ORDER_NOT_PAID"))
+    return new StoreError("UNKNOWN", "Cette commande mobile money n’est pas encore payée : confirmez le paiement d’abord.");
+  if (message.includes("INVALID_POSITION")) return new StoreError("UNKNOWN", "Position du téléphone invalide.");
   if (message.includes("ORDER_NOT_UPDATABLE") || message.includes("ORDER_NOT_FOUND"))
     return new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
   if (message.includes("PURCHASE_LOCKED"))
@@ -337,12 +424,17 @@ export function toStoreError(error: unknown): StoreError {
   if (message.includes("EMPTY_PURCHASE")) return new StoreError("UNKNOWN", "Ajoutez au moins un article.");
   if (message.includes("PURCHASE_NOT_FOUND")) return new StoreError("NOT_FOUND", "Achat introuvable.");
   if (message.includes("OWNER_ONLY"))
-    return new StoreError("FORBIDDEN", "Seul le propriétaire de la boutique peut régler le paiement en ligne.");
+    return new StoreError(
+      "FORBIDDEN",
+      "Seul le propriétaire de la boutique peut changer les numéros de réception et le paiement en ligne.",
+    );
   if (message.includes("GATEWAY_REQUIRED"))
     return new StoreError("UNKNOWN", "Choisissez d’abord l’agrégateur de paiement.");
   if (message.includes("CANNOT_REMOVE_OWNER"))
     return new StoreError("UNKNOWN", "Le propriétaire ne peut pas être retiré de l’équipe.");
   if (message.includes("SUPPLIER_NOT_FOUND")) return new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+  if (/\bNOT_FOUND\b/.test(message))
+    return new StoreError("NOT_FOUND", "Introuvable : la livraison est peut-être terminée ou le lien a changé.");
   if (message.includes("FORBIDDEN") || /permission denied|row-level security/i.test(message))
     return new StoreError("FORBIDDEN", "Accès réservé à l’administrateur de la boutique.");
   if (/Failed to fetch|NetworkError|network/i.test(message))
@@ -354,6 +446,27 @@ export function toStoreError(error: unknown): StoreError {
   return new StoreError("UNKNOWN", message || "Une erreur est survenue. Réessayez.");
 }
 
+function isDeliveryStatus(value: unknown): value is DeliveryStatus {
+  return value === "active" || value === "done" || value === "stopped";
+}
+
+export function mapDeliveryTracking(value: unknown): DeliveryTracking | null {
+  if (!isRecord(value) || !isDeliveryStatus(value.status)) return null;
+  const p = isRecord(value.position) ? value.position : null;
+  const lat = p ? Number(p.lat) : Number.NaN;
+  const lng = p ? Number(p.lng) : Number.NaN;
+  return {
+    status: value.status,
+    courierName: str(value.courierName),
+    startedAt: str(value.startedAt),
+    endedAt: value.endedAt ? str(value.endedAt) : null,
+    position:
+      p && isValidPosition(lat, lng)
+        ? { lat, lng, accuracy: Math.max(0, Number(p.accuracy) || 0), at: str(p.at) }
+        : null,
+  };
+}
+
 export function createSupabaseBackend(url: string, anonKey: string): StoreBackend {
   const client: SupabaseClient = createClient(url, anonKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -363,6 +476,18 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     const { data, error } = await client.rpc(name, args);
     if (error) throw toStoreError(error);
     return data as T;
+  }
+
+  /**
+   * Annule les commandes mobile money restées non payées au-delà du délai réglé et remet leur stock en rayon.
+   * Sans effet (et sans erreur) tant que la migration 20261214000700 n'est pas appliquée.
+   */
+  async function releaseExpiredOrders(): Promise<void> {
+    try {
+      await client.rpc("ie_release_expired_orders", {});
+    } catch {
+      // Réseau coupé : la prochaine visite s'en chargera.
+    }
   }
 
   function returnUrl(): string | undefined {
@@ -379,13 +504,26 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     const emailConfirmed = Boolean(user?.email_confirmed_at);
     const role = emailConfirmed ? await rpc<string | null>("ie_admin_role", {}) : null;
     const known: AdminRole | null = role === "owner" || role === "admin" ? role : null;
-    return { email, isAdmin: known !== null, role: known, emailConfirmed };
+    return { email, isAdmin: known !== null, role: known, emailConfirmed, secondFactor: await secondFactorState() };
+  }
+
+  /** Niveau de la session : « pending » si un code est activé mais pas encore saisi pour cette connexion. */
+  async function secondFactorState(): Promise<"off" | "on" | "pending"> {
+    try {
+      const { data } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!data) return "off";
+      if (data.currentLevel === "aal2") return "on";
+      return data.nextLevel === "aal2" ? "pending" : "off";
+    } catch {
+      return "off";
+    }
   }
 
   const backend: StoreBackend = {
     kind: "supabase",
 
     async loadSnapshot(): Promise<StoreSnapshot> {
+      await releaseExpiredOrders();
       const [products, zones, settings, slides] = await Promise.all([
         client.from("ie_products").select("*").order("sort").order("name"),
         client.from("ie_delivery_zones").select("*").order("sort"),
@@ -404,6 +542,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     },
 
     async placeOrder(input: PlaceOrderInput) {
+      await releaseExpiredOrders();
       const data = await rpc<unknown>("ie_place_order", {
         p_customer: {
           name: input.customer.name.trim(),
@@ -469,7 +608,41 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
       await client.auth.signOut();
     },
 
+    async startSecondFactor() {
+      // Un essai abandonné laisse un facteur non vérifié : on le retire avant d'en créer un nouveau.
+      const listed = await client.auth.mfa.listFactors();
+      if (listed.error) throw toStoreError(listed.error);
+      for (const factor of listed.data?.all ?? []) {
+        if (factor.factor_type === "totp" && factor.status !== "verified") {
+          await client.auth.mfa.unenroll({ factorId: factor.id });
+        }
+      }
+      const { data, error } = await client.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName: `Import-Export ${new Date().toISOString().slice(0, 10)}`,
+      });
+      if (error || !data) throw toStoreError(error ?? new Error("Activation impossible."));
+      return { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret };
+    },
+
+    async verifySecondFactor(code, factorId) {
+      const clean = code.replace(/\s/g, "");
+      if (!/^\d{6}$/.test(clean)) throw new StoreError("UNKNOWN", "Saisissez les 6 chiffres affichés par l’application.");
+      let id = factorId;
+      if (!id) {
+        const listed = await client.auth.mfa.listFactors();
+        if (listed.error) throw toStoreError(listed.error);
+        id = listed.data?.totp[0]?.id;
+        if (!id) throw new StoreError("UNKNOWN", "Aucune double authentification n’est activée sur ce compte.");
+      }
+      const { error } = await client.auth.mfa.challengeAndVerify({ factorId: id, code: clean });
+      if (error) throw new StoreError("UNKNOWN", "Code refusé : vérifiez l’heure du téléphone et saisissez le code affiché maintenant.");
+      const { data } = await client.auth.getUser();
+      return sessionFor(data.user ?? null);
+    },
+
     async listOrders() {
+      await releaseExpiredOrders();
       const { data, error } = await client
         .from("ie_orders")
         .select("*, ie_order_items(*)")
@@ -571,6 +744,8 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           exchange_rate_cdf: settings.exchangeRateCdf,
           online_payment: settings.onlinePayment,
           payment_gateway: settings.paymentGateway,
+          // La colonne n'existe qu'une fois la migration 20261214000700 appliquée.
+          ...(settings.unpaidReleaseHours === null ? {} : { unpaid_release_hours: settings.unpaidReleaseHours }),
         })
         .eq("id", 1)
         .select()
@@ -694,6 +869,148 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async deletePromoSlide(id: string) {
       const { error } = await client.from("ie_promo_slides").delete().eq("id", id);
       if (error) throw toStoreError(error);
+    },
+
+    async openChat(input: ChatStartInput) {
+      const errors = validateChatStart(input);
+      const first = Object.values(errors)[0];
+      if (first) throw new StoreError("UNKNOWN", first);
+      const data = await rpc<unknown>("ie_chat_open", {
+        p_name: input.name.trim(),
+        p_phone: input.phone.trim(),
+        p_body: input.body.trim(),
+      });
+      const opened = mapCustomerChat(data);
+      const token = isRecord(data) && typeof data.token === "string" ? data.token : "";
+      if (!opened || !token) throw new StoreError("UNKNOWN", "La discussion n’a pas pu être ouverte. Réessayez.");
+      return { token, ...opened };
+    },
+
+    async customerChat(token: string) {
+      return mapCustomerChat(await rpc<unknown>("ie_chat_customer", { p_token: token }));
+    },
+
+    async customerSendChat(token: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      return mapChatMessage(await rpc<unknown>("ie_chat_customer_send", { p_token: token, p_body: body.trim() }));
+    },
+
+    async listChatThreads() {
+      const { data, error } = await client
+        .from("ie_chat_threads")
+        .select(
+          "id, customer_name, customer_phone, status, shop_unread, customer_unread, last_message_at, last_preview, created_at",
+        )
+        .order("last_message_at", { ascending: false })
+        .limit(200);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapChatThreadRow);
+    },
+
+    async listChatMessages(threadId: string) {
+      await rpc<unknown>("ie_chat_mark_read", { p_thread_id: threadId });
+      const { data, error } = await client
+        .from("ie_chat_messages")
+        .select("id, thread_id, sender, body, created_at")
+        .eq("thread_id", threadId)
+        .order("id", { ascending: false })
+        .limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapChatMessageRow).reverse();
+    },
+
+    async replyChat(threadId: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      return mapChatMessage(await rpc<unknown>("ie_chat_reply", { p_thread_id: threadId, p_body: body.trim() }));
+    },
+
+    async setChatStatus(threadId: string, status: ChatStatus) {
+      await rpc<unknown>("ie_chat_set_status", { p_thread_id: threadId, p_status: status });
+    },
+
+    async startDelivery(reference: string, courierName: string): Promise<StartedDelivery> {
+      const data = await rpc<unknown>("ie_delivery_start", { p_reference: reference, p_courier_name: courierName });
+      const delivery = isRecord(data) ? mapDeliveryTracking(data.delivery) : null;
+      const token = isRecord(data) ? str(data.token) : "";
+      if (!delivery || !token) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return { token, delivery };
+    },
+
+    async stopDelivery(reference: string) {
+      await rpc<unknown>("ie_delivery_stop", { p_reference: reference });
+    },
+
+    async listDeliveries() {
+      const { data, error } = await client
+        .from("ie_deliveries")
+        .select("status, courier_name, started_at, ended_at, last_lat, last_lng, last_accuracy, last_at, ie_orders(reference)")
+        .limit(500);
+      // Table absente tant que la migration du suivi n'est pas appliquée : aucune livraison suivie.
+      if (error) return {};
+      const result: Record<string, DeliveryTracking> = {};
+      for (const row of (data ?? []) as Row[]) {
+        const order = isRecord(row.ie_orders) ? row.ie_orders : null;
+        const tracked = mapDeliveryTracking({
+          status: row.status,
+          courierName: row.courier_name,
+          startedAt: row.started_at,
+          endedAt: row.ended_at,
+          position:
+            row.last_lat === null || row.last_lat === undefined
+              ? null
+              : { lat: row.last_lat, lng: row.last_lng, accuracy: row.last_accuracy, at: row.last_at },
+        });
+        if (order && tracked) result[str(order.reference)] = tracked;
+      }
+      return result;
+    },
+
+    async courierView(token: string): Promise<CourierView | null> {
+      const data = await rpc<unknown>("ie_courier_view", { p_token: token });
+      if (!isRecord(data)) return null;
+      const delivery = mapDeliveryTracking(data.delivery);
+      if (!delivery) return null;
+      return {
+        reference: str(data.reference),
+        customerName: str(data.customerName),
+        customerPhone: str(data.customerPhone),
+        commune: str(data.commune),
+        address: str(data.address),
+        notes: data.notes ? str(data.notes) : null,
+        paymentMethod: str(data.paymentMethod),
+        orderStatus: str(data.orderStatus),
+        totals: { usd: num(data.totalUsd), cdf: num(data.totalCdf) },
+        delivery,
+      };
+    },
+
+    async courierPing(token: string, position) {
+      const data = await rpc<unknown>("ie_courier_ping", {
+        p_token: token,
+        p_lat: position.lat,
+        p_lng: position.lng,
+        p_accuracy: position.accuracy,
+      });
+      const tracked = mapDeliveryTracking(data);
+      if (!tracked) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return tracked;
+    },
+
+    async courierFinish(token: string) {
+      const tracked = mapDeliveryTracking(await rpc<unknown>("ie_courier_finish", { p_token: token }));
+      if (!tracked) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return tracked;
+    },
+
+    async trackDelivery(reference: string, phone: string) {
+      try {
+        return mapDeliveryTracking(await rpc<unknown>("ie_track_delivery", { p_reference: reference, p_phone: phone }));
+      } catch {
+        // Fonction absente tant que la migration du suivi n'est pas appliquée.
+        return null;
+      }
     },
   };
 

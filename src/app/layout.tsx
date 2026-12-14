@@ -7,7 +7,10 @@ import { StoreBot } from "@/components/store-bot";
 import { CartProvider } from "@/lib/cart-context";
 import { StoreProvider } from "@/lib/store-context";
 import { site } from "@/lib/site";
+import { SHARE_IMAGE_PATH, SHARE_IMAGE_SIZE, siteUrl } from "@/lib/seo";
 import "./globals.css";
+
+const adresse = siteUrl();
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -20,6 +23,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  ...(adresse ? { metadataBase: new URL(`${adresse}/`) } : {}),
   title: {
     default: `${site.name} — ${site.tagline}`,
     template: `%s · ${site.name}`,
@@ -32,6 +36,26 @@ export const metadata: Metadata = {
     description: site.description,
     locale: "fr_CD",
     type: "website",
+    siteName: site.name,
+    ...(adresse ? { url: `${adresse}/` } : {}),
+    ...(adresse
+      ? {
+          images: [
+            {
+              url: `${adresse}${SHARE_IMAGE_PATH}`,
+              ...SHARE_IMAGE_SIZE,
+              type: "image/png",
+              alt: `${site.name} — ${site.tagline}`,
+            },
+          ],
+        }
+      : {}),
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: `${site.name} — ${site.tagline}`,
+    description: site.description,
+    ...(adresse ? { images: [`${adresse}${SHARE_IMAGE_PATH}`] } : {}),
   },
 };
 

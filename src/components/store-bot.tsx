@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { answerBot, botWelcome, type BotReply } from "@/lib/bot";
+import { OPEN_SHOP_CHAT_EVENT } from "@/lib/last-order";
 import { useStore } from "@/lib/store-context";
+import { ShopChat } from "./shop-chat";
 
 type Message = {
   id: number;
@@ -14,6 +16,7 @@ type Message = {
 export function StoreBot() {
   const { products } = useStore();
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"bot" | "shop">("bot");
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([
     { id: 0, role: "bot", reply: botWelcome },
@@ -28,8 +31,17 @@ export function StoreBot() {
   }, [messages, open]);
 
   useEffect(() => {
-    if (open) inputRef.current?.focus();
-  }, [open]);
+    if (open && tab === "bot") inputRef.current?.focus();
+  }, [open, tab]);
+
+  useEffect(() => {
+    function openShopChat() {
+      setTab("shop");
+      setOpen(true);
+    }
+    window.addEventListener(OPEN_SHOP_CHAT_EVENT, openShopChat);
+    return () => window.removeEventListener(OPEN_SHOP_CHAT_EVENT, openShopChat);
+  }, []);
 
   function send(value: string) {
     const trimmed = value.trim();
@@ -59,14 +71,14 @@ export function StoreBot() {
         aria-controls="assistant-boutique"
         onClick={() => setOpen((value) => !value)}
       >
-        Assistant
+        Aide et discussion
       </button>
 
       {open ? (
         <section
           id="assistant-boutique"
           role="dialog"
-          aria-label="Assistant de la boutique"
+          aria-label="Aide et discussion avec la boutique"
           className="glass-strong panel-opaque fixed bottom-16 right-4 z-40 flex max-h-[calc(100dvh-5rem)] w-[min(22rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-3xl shadow-2xl animate-fade-up"
           onKeyDown={(event) => {
             if (event.key === "Escape") setOpen(false);
@@ -74,8 +86,10 @@ export function StoreBot() {
         >
           <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
             <div>
-              <p className="text-sm font-semibold">Assistant boutique</p>
-              <p className="text-xs text-muted">Réponses automatiques, sans IA externe.</p>
+              <p className="text-sm font-semibold">Aide et discussion</p>
+              <p className="text-xs text-muted">
+                {tab === "bot" ? "Réponses automatiques, sans IA externe." : "Une personne de la boutique vous répond."}
+              </p>
             </div>
             <button
               type="button"
@@ -87,6 +101,32 @@ export function StoreBot() {
             </button>
           </header>
 
+          <div role="tablist" aria-label="Choisir" className="flex gap-1 border-b border-line px-3 py-2">
+            {(
+              [
+                ["bot", "Réponses rapides"],
+                ["shop", "Écrire à la boutique"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                className={`min-h-11 flex-1 rounded-full px-3 text-xs font-medium ${
+                  tab === id ? "bg-accent text-white" : "hover:bg-surface-alt"
+                }`}
+                onClick={() => setTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "shop" ? <ShopChat active={open} /> : null}
+
+          {tab === "bot" ? (
+          <>
           <div
             ref={listRef}
             className="flex min-h-0 max-h-72 flex-col gap-3 overflow-y-auto px-4 py-3 sm:max-h-80"
@@ -163,6 +203,8 @@ export function StoreBot() {
               Envoyer
             </button>
           </form>
+          </>
+          ) : null}
         </section>
       ) : null}
     </>

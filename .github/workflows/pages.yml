@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20 # les 10 derniers changements affichés dans « Gestion du code »
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -26,7 +28,15 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test
+      - name: Tests (résultat gardé pour l’espace « Gestion du code »)
+        run: npx vitest run --reporter=default --reporter=json --outputFile=vitest-resultat.json
+      - name: Fichier d’état du déploiement (sans aucune valeur secrète)
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_WHATSAPP_NUMBER: ${{ vars.NEXT_PUBLIC_WHATSAPP_NUMBER }}
+          NEXT_PUBLIC_SITE_URL: https://oscarmulume.github.io/Import-export-
+        run: node scripts/etat-deploiement.mjs public/etat-deploiement.json vitest-resultat.json
       - name: Build static export
         env:
           NEXT_OUTPUT: export
@@ -36,6 +46,8 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
           NEXT_PUBLIC_WHATSAPP_NUMBER: ${{ vars.NEXT_PUBLIC_WHATSAPP_NUMBER }}
+          # Adresse GitHub Pages du dépôt (référencement, plan du site). À remplacer si un domaine est acheté.
+          NEXT_PUBLIC_SITE_URL: https://oscarmulume.github.io/Import-export-
         run: npm run build
       - run: touch out/.nojekyll
       - uses: actions/configure-pages@v5

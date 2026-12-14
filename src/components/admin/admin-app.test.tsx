@@ -2,9 +2,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEMO_STOCK } from "@/lib/catalogue";
-import { LOCAL_STORE_KEY } from "@/lib/store/local-backend";
+import { createLocalBackend, LOCAL_STORE_KEY } from "@/lib/store/local-backend";
 import { StoreProvider } from "@/lib/store-context";
 import { AdminApp } from "./admin-app";
+import { SecondFactorChallenge } from "./second-factor";
 
 function renderAdmin() {
   return render(
@@ -32,23 +33,43 @@ afterEach(() => {
 });
 
 describe("administration (démonstration locale)", () => {
-  it("ouvre sur le résumé avec les neuf onglets du propriétaire", async () => {
+  it("ouvre sur le tableau de bord, avec les deux espaces et le menu de la gestion du site", async () => {
     renderAdmin();
-    expect(await screen.findByRole("heading", { name: "Résumé" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Tableau de bord" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gestion du site", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gestion du code", pressed: false })).toBeTruthy();
     for (const label of [
-      "Résumé",
+      "Tableau de bord",
       "Commandes",
       "Produits et stock",
       "Vitrine",
-      "Achats en Chine",
+      "Discussions",
       "Fournisseurs",
+      "Achats en Chine",
       "Livraison",
-      "Réglages",
-      "Équipe",
+      "Paiements et réglages",
+      "Équipe et rôles",
     ]) {
       expect(screen.getByRole("tab", { name: label })).toBeTruthy();
     }
     expect(screen.getByText("Paiements à confirmer")).toBeTruthy();
+    expect(screen.getByText("Commandes du jour")).toBeTruthy();
+  });
+
+  it("passe à l’espace « Gestion du code » et cache alors le menu du site", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("absent", { status: 404 }));
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("button", { name: "Gestion du code" }));
+    expect(await screen.findByRole("heading", { name: "Gestion du code" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Commandes" })).toBeNull();
+    expect(await screen.findByText(/fichier d’état est absent/)).toBeTruthy();
+  });
+
+  it("ouvre les discussions avec les clients", async () => {
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Discussions" }));
+    expect(await screen.findByRole("heading", { name: "Discussions avec les clients" })).toBeTruthy();
+    expect(await screen.findByText("Aucun message non lu")).toBeTruthy();
   });
 
   it("crée une fiche fournisseur et la propose dans un nouvel achat", async () => {
@@ -136,7 +157,7 @@ describe("administration (démonstration locale)", () => {
 
   it("montre l’équipe au propriétaire", async () => {
     renderAdmin();
-    fireEvent.click(await screen.findByRole("tab", { name: "Équipe" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Équipe et rôles" }));
     expect(await screen.findByRole("heading", { name: "Équipe" })).toBeTruthy();
   });
 
@@ -178,5 +199,46 @@ describe("administration (démonstration locale)", () => {
     const form = screen.getByRole("form", { name: "Achat fournisseur" });
     fireEvent.submit(form);
     expect(await within(form).findByText("Indiquez le nom du fournisseur.")).toBeTruthy();
+  });
+});
+
+describe("livraison suivie et messages au client (démonstration locale)", () => {
+  it("confie la commande au livreur, donne son lien et prépare le message au client", async () => {
+    const order = await createLocalBackend(window.localStorage).placeOrder({
+      customer: { name: "Marie Client", phone: "0820000002", commune: "Limete", address: "Avenue 5, Limete" },
+      lines: [{ productId: "acc-001", quantity: 1 }],
+      paymentMethod: "cash",
+    });
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Commandes" }));
+    fireEvent.click(await screen.findByText(order.reference));
+
+    const message = await screen.findByTestId("message-client");
+    expect(message.textContent).toContain("Bonjour Marie");
+    expect(screen.getByRole("link", { name: "Prévenir par WhatsApp" }).getAttribute("href")).toMatch(
+      /^https:\/\/wa\.me\/243820000002\?text=/,
+    );
+
+    fireEvent.change(screen.getByLabelText("Nom du livreur"), { target: { value: "Patrick" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confier au livreur" }));
+    expect((await screen.findByTestId("lien-livreur")).textContent).toMatch(/\/livreur\/#[a-f0-9]{64}$/);
+    expect(screen.getByText(/Livreur : Patrick · en cours/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Arrêter le suivi" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("message-client").textContent).toContain("en route"));
+  });
+});
+
+describe("double authentification", () => {
+  it("n'ouvre rien tant que le code n'est pas accepté", async () => {
+    const verified = vi.fn();
+    render(
+      <StoreProvider>
+        <SecondFactorChallenge email="patron@example.com" onVerified={verified} onSignOut={() => {}} />
+      </StoreProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("Code à 6 chiffres"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Valider" }));
+    expect(await screen.findByText(/reliée à sa base en ligne/)).toBeTruthy();
+    expect(verified).not.toHaveBeenCalled();
   });
 });

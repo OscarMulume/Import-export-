@@ -1,5 +1,7 @@
 import type { Product } from "../catalogue";
+import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
+import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
 import type { PaymentMethodId } from "../payment";
@@ -41,6 +43,11 @@ export type StoreSettings = {
   /** Paiement mobile money en ligne (réservé au propriétaire ; coupé par défaut). */
   onlinePayment: boolean;
   paymentGateway: PaymentGatewayId;
+  /**
+   * Délai (heures) après lequel une commande mobile money non payée libère son stock.
+   * `null` : la base en ligne n'a pas encore la colonne (migration non appliquée).
+   */
+  unpaidReleaseHours: number | null;
 };
 
 export type StoreSnapshot = {
@@ -65,6 +72,19 @@ export type AdminSession = {
   /** null = pas dans l'équipe, ou adresse pas encore confirmée. */
   role: AdminRole | null;
   emailConfirmed: boolean;
+  /**
+   * Double authentification (code d'une application) : « off » pas activée, « on » activée et validée pour
+   * cette session, « pending » activée mais le code reste à saisir. Absent = inconnu (démonstration).
+   */
+  secondFactor?: "off" | "on" | "pending";
+};
+
+export type SecondFactorEnrollment = {
+  factorId: string;
+  /** Image du QR code (data URL SVG) à scanner avec l'application d'authentification. */
+  qrCode: string;
+  /** Clé à saisir à la main si le scan est impossible. */
+  secret: string;
 };
 
 export type TeamMember = {
@@ -99,6 +119,7 @@ export type StoreErrorCode =
   | "PRODUCT_UNAVAILABLE"
   | "CASH_DISABLED"
   | "TOO_MANY_ORDERS"
+  | "TOO_MANY_MESSAGES"
   | "NOT_FOUND"
   | "FORBIDDEN"
   | "NETWORK"
@@ -134,6 +155,13 @@ export interface StoreBackend {
   /** Envoie un lien de connexion à usage unique à cette adresse. */
   sendSignInLink(email: string): Promise<void>;
   signOut(): Promise<void>;
+  /** Commence l'activation de la double authentification (application type Google Authenticator). */
+  startSecondFactor(): Promise<SecondFactorEnrollment>;
+  /**
+   * Vérifie un code à 6 chiffres. Avec factorId : termine l'activation ; sans : valide la connexion en cours.
+   * Renvoie la session mise à jour.
+   */
+  verifySecondFactor(code: string, factorId?: string): Promise<AdminSession | null>;
 
   listTeam(): Promise<TeamMember[]>;
   addTeamMember(email: string): Promise<TeamMember[]>;
@@ -158,4 +186,26 @@ export interface StoreBackend {
 
   savePromoSlide(draft: PromoSlideDraft): Promise<PromoSlide>;
   deletePromoSlide(id: string): Promise<void>;
+
+  /** Chat client ↔ boutique. Côté client : jeton secret gardé dans le navigateur. */
+  openChat(input: ChatStartInput): Promise<OpenedChat>;
+  customerChat(token: string): Promise<CustomerChat | null>;
+  customerSendChat(token: string, body: string): Promise<ChatMessage>;
+  /** Côté équipe. Lire les messages d'une discussion remet ses non-lus à zéro. */
+  listChatThreads(): Promise<ChatThread[]>;
+  listChatMessages(threadId: string): Promise<ChatMessage[]>;
+  replyChat(threadId: string, body: string): Promise<ChatMessage>;
+  setChatStatus(threadId: string, status: ChatStatus): Promise<void>;
+
+  /** Suivi du colis. Équipe : confier à un livreur (renvoie le lien secret une seule fois), arrêter. */
+  startDelivery(reference: string, courierName: string): Promise<StartedDelivery>;
+  stopDelivery(reference: string): Promise<void>;
+  /** Équipe : état du suivi de chaque commande confiée, par référence. */
+  listDeliveries(): Promise<Record<string, DeliveryTracking>>;
+  /** Livreur (lien secret). */
+  courierView(token: string): Promise<CourierView | null>;
+  courierPing(token: string, position: Omit<DeliveryPosition, "at">): Promise<DeliveryTracking>;
+  courierFinish(token: string): Promise<DeliveryTracking>;
+  /** Client : référence + téléphone de la commande. */
+  trackDelivery(reference: string, phone: string): Promise<DeliveryTracking | null>;
 }

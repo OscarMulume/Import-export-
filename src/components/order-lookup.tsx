@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { readLastOrder } from "@/lib/last-order";
+import { phoneForOrder, readLastOrder } from "@/lib/last-order";
 import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
   formatOrderDate,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/order";
 import { getMobileMoneyNumber, getPaymentMethod } from "@/lib/payment";
 import { useStore } from "@/lib/store-context";
+import { DeliveryTracker } from "./delivery-tracker";
 
 const STEPS: OrderStatus[] = ["pending_payment", "paid", "preparing", "shipped", "delivered"];
 
@@ -37,13 +38,20 @@ export function OrderLookup() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    const fromLink = searchParams.get("ref");
+    const linkedPhone = fromLink ? phoneForOrder(fromLink) : null;
     const last = readLastOrder();
-    if (!last) return;
+    if (!linkedPhone && !last) return;
     queueMicrotask(() => {
+      if (linkedPhone) {
+        setPhone((current) => current || linkedPhone);
+        return;
+      }
+      if (!last) return;
       setReference((current) => current || last.reference);
       setPhone((current) => current || last.phone);
     });
-  }, []);
+  }, [searchParams]);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -196,6 +204,10 @@ export function OrderLookup() {
           ) : null}
 
           {notice ? <p className="text-sm text-muted">{notice}</p> : null}
+
+          {result.status === "shipped" ? (
+            <DeliveryTracker reference={result.reference} phone={phone || result.customer.phone} />
+          ) : null}
 
           <Link href="/catalogue" className="btn btn-ghost">
             Retour au catalogue

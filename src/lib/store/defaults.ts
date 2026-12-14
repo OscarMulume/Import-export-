@@ -1,3 +1,4 @@
+import { RELEASE_DEFAULT_HOURS } from "../stock-release";
 import { demoProducts } from "../catalogue";
 import { demoSlides } from "../promo";
 import { site } from "../site";
@@ -21,6 +22,7 @@ export function defaultSettings(): StoreSettings {
     exchangeRateCdf: 0,
     onlinePayment: false,
     paymentGateway: "none",
+    unpaidReleaseHours: RELEASE_DEFAULT_HOURS,
   };
 }
 

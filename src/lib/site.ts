@@ -12,6 +12,7 @@ export const navigation = [
   { href: "/", label: "Accueil" },
   { href: "/catalogue", label: "Catalogue" },
   { href: "/suivi", label: "Suivi de commande" },
+  { href: "/compte", label: "Mon espace" },
   { href: "/aide", label: "Aide" },
 ] as const;
 

@@ -4,27 +4,44 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AdminSession } from "@/lib/store/types";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback, Field } from "./fields";
+import { CodePanel } from "./code-panel";
 import { DashboardPanel } from "./dashboard-panel";
 import { OrdersPanel } from "./orders-panel";
 import { ProductsPanel } from "./products-panel";
 import { PurchasesPanel } from "./purchases-panel";
 import { SettingsPanel, ZonesPanel } from "./settings-panels";
 import { ShowcasePanel } from "./showcase-panel";
+import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
 import { TeamPanel } from "./team-panel";
+import { SecondFactorChallenge, SecondFactorSetup } from "./second-factor";
 
-type Tab = "resume" | "commandes" | "produits" | "vitrine" | "achats" | "fournisseurs" | "livraison" | "reglages" | "equipe";
+type Tab =
+  | "resume"
+  | "commandes"
+  | "produits"
+  | "vitrine"
+  | "discussions"
+  | "fournisseurs"
+  | "achats"
+  | "livraison"
+  | "reglages"
+  | "equipe";
 
+type Espace = "site" | "code";
+
+/** Espace « Gestion du site » : le travail quotidien du gérant. */
 const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
-  { id: "resume", label: "Résumé" },
+  { id: "resume", label: "Tableau de bord" },
   { id: "commandes", label: "Commandes" },
   { id: "produits", label: "Produits et stock" },
   { id: "vitrine", label: "Vitrine" },
-  { id: "achats", label: "Achats en Chine" },
+  { id: "discussions", label: "Discussions" },
   { id: "fournisseurs", label: "Fournisseurs" },
+  { id: "achats", label: "Achats en Chine" },
   { id: "livraison", label: "Livraison" },
-  { id: "reglages", label: "Réglages" },
-  { id: "equipe", label: "Équipe", ownerOnly: true },
+  { id: "reglages", label: "Paiements et réglages" },
+  { id: "equipe", label: "Équipe et rôles", ownerOnly: true },
 ];
 
 function GoogleSignIn({ onError }: { onError: (message: string) => void }) {
@@ -210,6 +227,7 @@ export function AdminApp() {
   const { backend, mode } = useStore();
   const [session, setSession] = useState<AdminSession | null | undefined>(undefined);
   const [tab, setTab] = useState<Tab>("resume");
+  const [espace, setEspace] = useState<Espace>("site");
   const [error, setError] = useState<string | null>(null);
 
   const loadSession = useCallback(async () => {
@@ -240,6 +258,16 @@ export function AdminApp() {
         <Feedback message={error} tone="error" />
         <LoginForm onSignedIn={setSession} />
       </>
+    );
+  }
+
+  if (session.secondFactor === "pending") {
+    return (
+      <SecondFactorChallenge
+        email={session.email}
+        onVerified={(updated) => setSession(updated)}
+        onSignOut={() => void handleSignOut()}
+      />
     );
   }
 
@@ -291,38 +319,68 @@ export function AdminApp() {
         ) : null}
       </div>
 
-      <div role="tablist" aria-label="Sections de l’administration" className="flex flex-wrap gap-2">
-        {tabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            id={`onglet-${item.id}`}
-            aria-selected={tab === item.id}
-            aria-controls={`panneau-${item.id}`}
-            className={
-              tab === item.id
-                ? "badge border border-accent bg-accent-soft px-4 py-2 text-accent"
-                : "badge border border-line bg-surface-solid px-4 py-2 hover:border-accent"
-            }
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {mode === "supabase" ? <SecondFactorSetup session={session} onChanged={(updated) => setSession(updated)} /> : null}
 
-      <div role="tabpanel" id={`panneau-${tab}`} aria-labelledby={`onglet-${tab}`}>
-        {tab === "resume" ? <DashboardPanel onOpen={setTab} /> : null}
-        {tab === "commandes" ? <OrdersPanel /> : null}
-        {tab === "produits" ? <ProductsPanel /> : null}
-        {tab === "vitrine" ? <ShowcasePanel /> : null}
-        {tab === "achats" ? <PurchasesPanel /> : null}
-        {tab === "fournisseurs" ? <SuppliersPanel /> : null}
-        {tab === "livraison" ? <ZonesPanel /> : null}
-        {tab === "reglages" ? <SettingsPanel isOwner={isOwner} /> : null}
-        {tab === "equipe" && isOwner ? <TeamPanel /> : null}
-      </div>
+      <nav aria-label="Espaces de l’administration" className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: "site", label: "Gestion du site", visible: true },
+            { id: "code", label: "Gestion du code", visible: isOwner },
+          ] as const
+        )
+          .filter((item) => item.visible)
+          .map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={espace === item.id}
+              className={espace === item.id ? "btn btn-primary" : "btn btn-ghost"}
+              onClick={() => setEspace(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+      </nav>
+
+      {espace === "code" && isOwner ? (
+        <CodePanel />
+      ) : (
+        <>
+          <div role="tablist" aria-label="Menu de la gestion du site" className="flex flex-wrap gap-2">
+            {tabs.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                id={`onglet-${item.id}`}
+                aria-selected={tab === item.id}
+                aria-controls={`panneau-${item.id}`}
+                className={
+                  tab === item.id
+                    ? "badge min-h-11 border border-accent bg-accent-soft px-4 py-2 text-accent-strong"
+                    : "badge min-h-11 border border-line bg-surface-solid px-4 py-2 hover:border-accent"
+                }
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div role="tabpanel" id={`panneau-${tab}`} aria-labelledby={`onglet-${tab}`}>
+            {tab === "resume" ? <DashboardPanel onOpen={setTab} /> : null}
+            {tab === "commandes" ? <OrdersPanel /> : null}
+            {tab === "produits" ? <ProductsPanel /> : null}
+            {tab === "vitrine" ? <ShowcasePanel /> : null}
+            {tab === "discussions" ? <ChatPanel /> : null}
+            {tab === "fournisseurs" ? <SuppliersPanel /> : null}
+            {tab === "achats" ? <PurchasesPanel /> : null}
+            {tab === "livraison" ? <ZonesPanel /> : null}
+            {tab === "reglages" ? <SettingsPanel isOwner={isOwner} /> : null}
+            {tab === "equipe" && isOwner ? <TeamPanel /> : null}
+          </div>
+        </>
+      )}
     </div>
   );
 }

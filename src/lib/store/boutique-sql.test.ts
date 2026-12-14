@@ -29,12 +29,29 @@ const VITRINE = readFileSync(
   "utf8",
 );
 
+const CHAT = readFileSync(join(process.cwd(), "supabase/migrations/20261214000500_chat.sql"), "utf8");
+const NUMEROS = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261214000600_numeros_paiement_proprietaire.sql"),
+  "utf8",
+);
+const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
+const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const DOUBLE_AUTH = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261214000900_double_authentification.sql"),
+  "utf8",
+);
+
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
 async function migrateAll() {
   await db.exec(MIGRATION);
   await db.exec(ACHATS);
   await db.exec(EQUIPE);
   await db.exec(VITRINE);
+  await db.exec(CHAT);
+  await db.exec(NUMEROS);
+  await db.exec(LIBERATION);
+  await db.exec(LIVRAISON);
+  await db.exec(DOUBLE_AUTH);
 }
 
 const USERS = {
@@ -47,6 +64,7 @@ const USERS = {
 const SUPABASE_STUBS = `
 create schema if not exists auth;
 create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
+create table auth.mfa_factors (id uuid primary key, user_id uuid not null, factor_type text not null, status text not null);
 create or replace function auth.uid() returns uuid language sql stable as $$
   select nullif(coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub', '')::uuid
 $$;
@@ -150,14 +168,16 @@ afterAll(async () => {
 beforeEach(async () => {
   // Chaque test repart d'un état connu.
   await db.exec(`
+    delete from auth.mfa_factors;
     delete from public.ie_promo_slides;
+    delete from public.ie_chat_threads;
     delete from public.ie_orders;
     delete from public.ie_purchases;
     delete from public.ie_suppliers;
     update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
     update public.ie_products set stock = 10, active = true, demo = true;
-    update public.ie_settings set cash_on_delivery = true;
+    update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
   `);
 });
 
@@ -741,5 +761,346 @@ describe("vitrine et échanges fournisseurs (PostgreSQL)", () => {
     await migrateAll();
     const res = await as("anon", () => db.query("select id from public.ie_promo_slides"));
     expect(res.rows).toHaveLength(0);
+  });
+});
+
+describe("numéros de réception réservés au propriétaire (audit C1)", () => {
+  it("seul le propriétaire change les numéros ; le reste reste ouvert aux administrateurs", async () => {
+    for (const colonne of ["mpesa_number", "airtel_number", "orange_number", "afrimoney_number"]) {
+      await expect(
+        as("helper", () => db.query(`update public.ie_settings set ${colonne} = '0899999999'`)),
+      ).rejects.toThrow(/OWNER_ONLY/);
+    }
+    await as("admin", () => db.query("update public.ie_settings set mpesa_number = '0810000002'"));
+    await as("helper", () => db.query("update public.ie_settings set contact_phone = '0810000003'"));
+    const r = await db.query<{ mpesa_number: string; contact_phone: string }>(
+      "select mpesa_number, contact_phone from public.ie_settings",
+    );
+    expect(r.rows[0]).toEqual({ mpesa_number: "0810000002", contact_phone: "0810000003" });
+  });
+});
+
+describe("libération du stock des commandes non payées (audit I1)", () => {
+  async function age(reference: string, hours: number) {
+    await db.query("update public.ie_orders set created_at = now() - make_interval(hours => $2) where reference = $1", [
+      reference,
+      hours,
+    ]);
+  }
+  async function statusOf(reference: string) {
+    const r = await db.query<{ status: string; admin_note: string | null }>(
+      "select status, admin_note from public.ie_orders where reference = $1",
+      [reference],
+    );
+    return r.rows[0];
+  }
+  async function release() {
+    return as("anon", async () => {
+      const r = await db.query<{ n: number }>("select public.ie_release_expired_orders() as n");
+      return r.rows[0].n;
+    });
+  }
+
+  it("annule une commande mobile money non payée après 24 h et remet le stock une seule fois", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 3 }], "mpesa");
+    expect(await stockOf("sac-a-dos-urbain")).toBe(7);
+
+    await age(order.reference, 23);
+    expect(await release()).toBe(0);
+    expect((await statusOf(order.reference)).status).toBe("pending_payment");
+
+    await age(order.reference, 25);
+    expect(await release()).toBe(1);
+    const after = await statusOf(order.reference);
+    expect(after.status).toBe("cancelled");
+    expect(after.admin_note).toMatch(/non payée après 24 h/);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(10);
+
+    expect(await release()).toBe(0);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(10);
+    const moves = await db.query<{ created_by: string }>(
+      "select created_by from public.ie_stock_movements where reason = 'cancel'",
+    );
+    expect(moves.rows).toEqual([{ created_by: "automatique" }]);
+  });
+
+  it("ne touche ni le paiement à la livraison, ni un paiement déclaré, ni un paiement en ligne en cours", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const cash = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const declared = await placeOrder([{ productId: sac, quantity: 1 }], "airtel");
+    await as("anon", () => db.query("select public.ie_declare_payment($1, $2)", [declared.reference, customer.phone]));
+    const online = await placeOrder([{ productId: sac, quantity: 1 }], "orange");
+    await db.query(
+      `insert into public.ie_payments (order_id, gateway, operator, payer_phone, amount, currency)
+       select id, 'pawapay', 'orange', '0810000001', 10, 'USD' from public.ie_orders where reference = $1`,
+      [online.reference],
+    );
+    for (const o of [cash, declared, online]) await age(o.reference, 72);
+
+    expect(await release()).toBe(0);
+    expect((await statusOf(cash.reference)).status).toBe("pending_payment");
+    expect((await statusOf(declared.reference)).status).toBe("awaiting_confirmation");
+    expect((await statusOf(online.reference)).status).toBe("pending_payment");
+    expect(await stockOf("sac-a-dos-urbain")).toBe(7);
+  });
+
+  it("suit le délai réglé par l'équipe, entre 1 et 168 heures", async () => {
+    await as("helper", () => db.query("update public.ie_settings set unpaid_release_hours = 6"));
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "afrimoney");
+    await age(order.reference, 7);
+    expect(await release()).toBe(1);
+    expect((await statusOf(order.reference)).admin_note).toMatch(/après 6 h/);
+    await expect(
+      as("helper", () => db.query("update public.ie_settings set unpaid_release_hours = 0")),
+    ).rejects.toThrow(/unpaid_release_hours/);
+  });
+});
+
+describe("chat client ↔ boutique (PostgreSQL)", () => {
+  type Opened = { token: string; thread: { id: string; shopUnread: number }; messages: { sender: string }[] };
+
+  async function open(phone = "+243 810 000 009", body = "Bonjour, avez-vous des sacs ?") {
+    return as("anon", async () => {
+      const res = await db.query<{ o: Opened }>("select public.ie_chat_open($1, $2, $3) as o", ["Mado", phone, body]);
+      return res.rows[0].o;
+    });
+  }
+
+  it("le client ouvre une discussion et seul son jeton permet de la relire", async () => {
+    const opened = await open();
+    expect(opened.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(opened.thread.shopUnread).toBe(1);
+    expect(opened.messages.map((m) => m.sender)).toEqual(["customer"]);
+
+    const stored = await db.query<{ token_hash: string }>("select token_hash from public.ie_chat_threads");
+    expect(stored.rows[0].token_hash).not.toBe(opened.token);
+
+    const mine = await as("anon", () =>
+      db.query<{ c: Opened | null }>("select public.ie_chat_customer($1) as c", [opened.token]),
+    );
+    expect(mine.rows[0].c?.thread.id).toBe(opened.thread.id);
+    const other = await as("anon", () =>
+      db.query<{ c: Opened | null }>("select public.ie_chat_customer($1) as c", ["0".repeat(64)]),
+    );
+    expect(other.rows[0].c).toBeNull();
+    await expect(
+      as("anon", () => db.query("select public.ie_chat_customer_send($1, 'Salut')", ["0".repeat(64)])),
+    ).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it("les visiteurs et les inconnus n’ont aucun accès direct aux tables", async () => {
+    await open();
+    await expect(as("anon", () => db.query("select * from public.ie_chat_messages"))).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(as("anon", () => db.query("select id from public.ie_chat_threads"))).rejects.toThrow(
+      /permission denied/,
+    );
+    const stranger = await as("stranger", () => db.query("select id from public.ie_chat_threads"));
+    expect(stranger.rows).toHaveLength(0);
+    await expect(as("admin", () => db.query("select token_hash from public.ie_chat_threads"))).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(
+      as("authenticated" as never, () =>
+        db.query("insert into public.ie_chat_messages (thread_id, sender, body) values (gen_random_uuid(), 'shop', 'x')"),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("l’équipe lit, répond et le client voit la réponse ; les autres ne peuvent pas répondre", async () => {
+    const opened = await open();
+    const team = await as("helper", () =>
+      db.query<{ id: string; shop_unread: number }>("select id, shop_unread from public.ie_chat_threads"),
+    );
+    expect(team.rows).toEqual([{ id: opened.thread.id, shop_unread: 1 }]);
+
+    await as("helper", () => db.query("select public.ie_chat_mark_read($1)", [opened.thread.id]));
+    await as("helper", () => db.query("select public.ie_chat_reply($1, $2)", [opened.thread.id, "Oui, en noir."]));
+    const authored = await db.query<{ author: string }>(
+      "select author from public.ie_chat_messages where sender = 'shop'",
+    );
+    expect(authored.rows[0].author).toBe(USERS.helper.email);
+
+    const view = await as("anon", () =>
+      db.query<{ c: { thread: { customerUnread: number }; messages: { sender: string; body: string }[] } }>(
+        "select public.ie_chat_customer($1) as c",
+        [opened.token],
+      ),
+    );
+    expect(view.rows[0].c.messages.at(-1)).toMatchObject({ sender: "shop", body: "Oui, en noir." });
+    expect(view.rows[0].c.thread.customerUnread).toBe(0);
+
+    for (const who of ["anon", "stranger", "unconfirmed"] as const) {
+      await expect(
+        as(who, () => db.query("select public.ie_chat_reply($1, 'pirate')", [opened.thread.id])),
+      ).rejects.toThrow(who === "anon" ? /permission denied/ : /FORBIDDEN/);
+    }
+  });
+
+  it("limite les abus : 3 discussions par numéro et par heure, 20 messages par 10 minutes", async () => {
+    await open("0810000077");
+    await open("+243 810 000 077");
+    const third = await open("810000077");
+    await expect(open("0810000077")).rejects.toThrow(/TOO_MANY_MESSAGES/);
+    await expect(open("0810000078", " ")).rejects.toThrow(/INVALID_MESSAGE/);
+
+    // Le premier message compte : 19 de plus atteignent la limite de 20.
+    for (let i = 0; i < 19; i += 1) {
+      await as("anon", () => db.query("select public.ie_chat_customer_send($1, $2)", [third.token, `m${i}`]));
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_chat_customer_send($1, 'encore')", [third.token])),
+    ).rejects.toThrow(/TOO_MANY_MESSAGES/);
+  });
+
+  it("la migration du chat se rejoue sans erreur", async () => {
+    await db.exec(CHAT);
+    const res = await db.query<{ n: number }>("select count(*)::int as n from public.ie_chat_threads");
+    expect(res.rows[0].n).toBe(0);
+  });
+});
+
+describe("suivi du colis sur une carte (PostgreSQL)", () => {
+  type Started = { token: string; delivery: { status: string } };
+  type Tracked = { status: string; courierName: string; position: { lat: number; lng: number } | null } | null;
+
+  async function start(reference: string, who: "admin" | "helper" = "helper") {
+    return as(who, async () => {
+      const r = await db.query<{ s: Started }>("select public.ie_delivery_start($1, 'Jojo') as s", [reference]);
+      return r.rows[0].s;
+    });
+  }
+  async function track(reference: string, phone = customer.phone) {
+    return as("anon", async () => {
+      const r = await db.query<{ t: Tracked }>("select public.ie_track_delivery($1, $2) as t", [reference, phone]);
+      return r.rows[0].t;
+    });
+  }
+  async function ping(token: string, lat = -4.3217, lng = 15.3125) {
+    return as("anon", () => db.query("select public.ie_courier_ping($1, $2, $3, 12)", [token, lat, lng]));
+  }
+
+  it("le livreur partage sa position, le client la voit avec sa référence et son téléphone seulement", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(order.reference);
+    expect(started.token).toMatch(/^[a-f0-9]{64}$/);
+    const stored = await db.query<{ token_hash: string }>("select token_hash from public.ie_deliveries");
+    expect(stored.rows[0].token_hash).not.toBe(started.token);
+    const status = await db.query<{ status: string }>("select status from public.ie_orders where reference = $1", [
+      order.reference,
+    ]);
+    expect(status.rows[0].status).toBe("shipped");
+
+    expect((await track(order.reference))?.position).toBeNull();
+    await ping(started.token);
+    const seen = await track(order.reference);
+    expect(seen).toMatchObject({ status: "active", courierName: "Jojo", position: { lat: -4.3217, lng: 15.3125 } });
+    expect(await track(order.reference, "+243 899 999 999")).toBeNull();
+
+    const view = await as("anon", () =>
+      db.query<{ v: { reference: string; address: string } }>("select public.ie_courier_view($1) as v", [
+        started.token,
+      ]),
+    );
+    expect(view.rows[0].v.reference).toBe(order.reference);
+    const wrong = await as("anon", () =>
+      db.query<{ v: unknown }>("select public.ie_courier_view($1) as v", ["0".repeat(64)]),
+    );
+    expect(wrong.rows[0].v).toBeNull();
+  });
+
+  it("à la remise du colis, la commande est livrée et la position effacée", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(order.reference);
+    await ping(started.token);
+    await as("anon", () => db.query("select public.ie_courier_finish($1)", [started.token]));
+    const after = await track(order.reference);
+    expect(after).toMatchObject({ status: "done", position: null });
+    const raw = await db.query<{ last_lat: number | null }>("select last_lat from public.ie_deliveries");
+    expect(raw.rows[0].last_lat).toBeNull();
+    const status = await db.query<{ status: string }>("select status from public.ie_orders where reference = $1", [
+      order.reference,
+    ]);
+    expect(status.rows[0].status).toBe("delivered");
+    await expect(ping(started.token)).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it("refuse les inconnus, une commande mobile money non payée et une position impossible", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const unpaid = await placeOrder([{ productId: sac, quantity: 1 }], "mpesa");
+    await expect(start(unpaid.reference)).rejects.toThrow(/ORDER_NOT_PAID/);
+    for (const who of ["stranger", "unconfirmed"] as const) {
+      await expect(
+        as(who, () => db.query("select public.ie_delivery_start($1, 'Jojo')", [unpaid.reference])),
+      ).rejects.toThrow(/FORBIDDEN/);
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_delivery_start($1, 'Jojo')", [unpaid.reference])),
+    ).rejects.toThrow(/permission denied/);
+    await expect(as("anon", () => db.query("select * from public.ie_deliveries"))).rejects.toThrow(
+      /permission denied/,
+    );
+
+    const cash = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(cash.reference);
+    await expect(ping(started.token, 120, 15)).rejects.toThrow(/INVALID_POSITION/);
+    await expect(as("admin", () => db.query("select token_hash from public.ie_deliveries"))).rejects.toThrow(
+      /permission denied/,
+    );
+  });
+
+  it("l'équipe peut relancer un lien (l'ancien ne marche plus) ou arrêter le suivi", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const first = await start(order.reference);
+    const second = await start(order.reference);
+    await expect(ping(first.token)).rejects.toThrow(/NOT_FOUND/);
+    await ping(second.token);
+    await as("helper", () => db.query("select public.ie_delivery_stop($1)", [order.reference]));
+    expect(await track(order.reference)).toMatchObject({ status: "stopped", position: null });
+  });
+
+  it("la migration du suivi se rejoue sans erreur", async () => {
+    await db.exec(LIVRAISON);
+    const r = await db.query<{ n: number }>("select count(*)::int as n from public.ie_deliveries");
+    expect(r.rows[0].n).toBe(0);
+  });
+});
+
+describe("double authentification de l'administration (PostgreSQL)", () => {
+  async function isAdminWith(aal: "aal1" | "aal2"): Promise<boolean> {
+    const claims = { sub: USERS.owner.sub, email: USERS.owner.email, role: "authenticated", aal };
+    await db.exec(`select set_config('request.jwt.claims', '${JSON.stringify(claims)}', false)`);
+    await db.exec("set role authenticated");
+    try {
+      const res = await db.query<{ ok: boolean }>("select public.ie_is_admin() as ok");
+      return res.rows[0].ok;
+    } finally {
+      await db.exec("reset role");
+    }
+  }
+
+  it("ne change rien tant que le membre n'a pas activé de code", async () => {
+    expect(await isAdminWith("aal1")).toBe(true);
+  });
+
+  it("exige le code une fois activé : un mot de passe seul ne suffit plus", async () => {
+    await db.exec(
+      `insert into auth.mfa_factors (id, user_id, factor_type, status) values (gen_random_uuid(), '${USERS.owner.sub}', 'totp', 'verified')`,
+    );
+    expect(await isAdminWith("aal1")).toBe(false);
+    expect(await isAdminWith("aal2")).toBe(true);
+  });
+
+  it("ignore un code commencé mais jamais vérifié", async () => {
+    await db.exec(
+      `insert into auth.mfa_factors (id, user_id, factor_type, status) values (gen_random_uuid(), '${USERS.owner.sub}', 'totp', 'unverified')`,
+    );
+    expect(await isAdminWith("aal1")).toBe(true);
   });
 });

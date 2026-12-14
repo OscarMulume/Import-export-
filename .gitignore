@@ -40,3 +40,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Créés au déploiement
+/public/etat-deploiement.json
+vitest-resultat.json

@@ -88,6 +88,24 @@ d'administration et de commande sont testés avec jsdom et Testing Library.
 - `20261211000400_vitrine_messages.sql` : affiches du carrousel « meilleurs produits » de l'accueil (le
   visiteur ne lit que les affiches actives) et journal des échanges avec chaque fournisseur (réservé à
   l'équipe, auteur imposé par la base, aucune suppression).
+- `20261214000500_chat.sql` : discussion entre un client et la boutique. Le client écrit depuis la bulle
+  « Aide et discussion » sans compte ; il reçoit un jeton gardé dans son navigateur (la base ne garde que
+  son empreinte). Seule l'équipe lit les discussions et répond, par fonctions contrôlées ; limites contre
+  les envois en masse (3 discussions par numéro et par heure, 20 messages client par 10 minutes).
+- `20261214000600_numeros_paiement_proprietaire.sql` : seul le propriétaire peut changer les numéros de
+  réception mobile money (un administrateur reçoit `OWNER_ONLY`).
+- `20261214000700_liberation_stock.sql` : une commande mobile money non payée est annulée et son stock
+  remis en rayon après un délai réglable (24 h par défaut, de 1 à 168 h, réglage « Libérer le stock… »).
+  Le paiement à la livraison et les paiements en cours de vérification ne sont jamais touchés.
+- `20261214000800_livraison_suivi.sql` : suivi du colis. L'équipe confie une commande à un livreur, qui
+  reçoit un lien secret (empreinte seule en base) vers **`/livreur/`** ; il choisit lui-même de partager sa
+  position, seulement pendant la livraison. Seule la dernière position est gardée (au plus toutes les
+  10 s), effacée à la remise. Le client la voit sur une carte OpenStreetMap dans **Suivi de commande**.
+- `20261214000900_double_authentification.sql` : un membre qui active la double authentification (code
+  d'application, TOTP) n'a plus ses droits sans ce code ; sans activation, rien ne change.
+
+Toutes ces migrations sont écrites pour que le site fonctionne aussi tant qu'elles ne sont pas appliquées
+(fonctions absentes ignorées). Elles s'appliquent dans l'ordre des numéros.
 
 Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
 par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente
@@ -107,8 +125,19 @@ engagé chez le fournisseur, marchandises attendues sous 14 jours), Fournisseurs
 d'achat, bouton WhatsApp, journal des échanges), Vitrine (affiches du carrousel : ajouter, réordonner,
 masquer, retirer), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
 répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
+Discussions (messages des clients, messages non lus, réponse, lien WhatsApp vers le client, fermer ou rouvrir ;
+rafraîchi toutes les 15 secondes),
 Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
 mobile money, WhatsApp, paiement à la livraison, mode démonstration).
+
+Dans chaque commande : **Prévenir le client** (message prêt pour l'étape en cours, envoyé en un geste par
+WhatsApp ou SMS depuis le téléphone de l'équipe, au seul numéro du client ; gratuit, rien ne part tout
+seul) et **Confier au livreur** (lien du livreur à envoyer par WhatsApp, arrêt du suivi). Un envoi
+entièrement automatique demanderait un fournisseur payant (WhatsApp Business Platform ou service SMS).
+
+Côté client : **Mon espace** (`/compte/`, sans compte ni mot de passe) liste les commandes passées depuis
+ce navigateur, leur état à jour et le suivi, et ouvre la discussion avec la boutique. Le visuel de partage
+(`/partage.png`, 1200 × 630) s'affiche quand un lien de la boutique est partagé sur WhatsApp ou Facebook.
 
 ## Données et sauvegarde
 

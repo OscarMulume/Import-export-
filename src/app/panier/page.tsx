@@ -3,6 +3,7 @@ import { CartView } from "@/components/cart-view";
 
 export const metadata: Metadata = {
   title: "Panier",
+  robots: { index: false, follow: true },
 };
 
 export default function PanierPage() {

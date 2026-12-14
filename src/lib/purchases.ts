@@ -338,6 +338,8 @@ export function generatePurchaseReference(now = new Date(), random = Math.random
 export const LOW_STOCK_THRESHOLD = 3;
 
 export type DashboardSummary = {
+  /** Commandes passées aujourd'hui (jour de Kinshasa), hors annulées. */
+  todayOrders: number;
   toConfirm: number;
   toPrepare: number;
   inDelivery: number;
@@ -356,6 +358,11 @@ export type DashboardSummary = {
 
 const SOLD: Order["status"][] = ["paid", "preparing", "shipped", "delivered"];
 
+/** Jour civil à Kinshasa (UTC+1, sans heure d'été), au format AAAA-MM-JJ. */
+export function kinshasaDay(date: Date = new Date()): string {
+  return new Date(date.getTime() + 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 function addDays(isoDate: string, days: number): string {
   const date = new Date(`${isoDate}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
@@ -366,13 +373,16 @@ export function dashboardSummary(
   orders: Order[],
   products: Product[],
   purchases: Purchase[],
-  today = new Date().toISOString().slice(0, 10),
+  today = kinshasaDay(),
 ): DashboardSummary {
   const sold = orders.filter((o) => SOLD.includes(o.status) && !o.demo);
   const open = purchases.filter((p) => ["ordered", "paid", "shipped", "customs"].includes(p.status));
   const horizon = addDays(today, 14);
   const active = products.filter((p) => p.active);
   return {
+    todayOrders: orders.filter(
+      (o) => o.status !== "cancelled" && !Number.isNaN(Date.parse(o.createdAt)) && kinshasaDay(new Date(o.createdAt)) === today,
+    ).length,
     toConfirm: orders.filter((o) => o.status === "pending_payment" || o.status === "awaiting_confirmation").length,
     toPrepare: orders.filter((o) => o.status === "paid" || o.status === "preparing").length,
     inDelivery: orders.filter((o) => o.status === "shipped").length,

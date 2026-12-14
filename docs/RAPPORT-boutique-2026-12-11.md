@@ -12,7 +12,18 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
 
 | 4. Achats en Chine, coût de revient, marge, résumé admin, tests d'écrans | `supabase/migrations/20261211000200_achats.sql`, `src/lib/purchases.ts`, `src/components/admin/purchases-panel.tsx`, `dashboard-panel.tsx`, tests jsdom | 101 verts (dont 20 SQL, 5 écrans) | voir `git log` | non poussé (voir plus bas) | oui (branche) |
 | 5. Paiement mobile money en ligne (coupé par défaut), connexion Google + lien e-mail, propriétaire et équipe, fournisseurs, transport et douane | `supabase/migrations/20261211000200_achats.sql`, `20261211000300_equipe_paiements.sql`, `supabase/functions/mobile-money/*`, `src/lib/payments/*`, `src/components/admin/{suppliers,team}-panel.tsx`, `online-payment-panel.tsx` | lint + typecheck + 132 tests (dont 31 SQL) + export statique verts | voir `git log` | `v0.4.0-paiements-equipe` (local) | voir plus bas |
-| 6. Carrousel « meilleurs produits » (accueil + onglet Vitrine), WhatsApp et journal des échanges fournisseurs | `supabase/migrations/20261211000400_vitrine_messages.sql`, `src/lib/promo.ts`, `src/components/promo-carousel.tsx`, `src/components/admin/{showcase-panel,supplier-thread}.tsx` | lint + typecheck + 145 tests (dont 35 SQL) + export statique verts | voir `git log` | `v0.5.0-vitrine` (local) | oui (branche) |
+| 6. Carrousel « meilleurs produits » (accueil + onglet Vitrine), WhatsApp et journal des échanges fournisseurs | `supabase/migrations/20261211000400_vitrine_messages.sql`, `src/lib/promo.ts`, `src/components/promo-carousel.tsx`, `src/components/admin/{showcase-panel,supplier-thread}.tsx` | lint + typecheck + 145 tests (dont 35 SQL) + export statique verts | voir `git log` | `v0.5.0-vitrine` (local) | oui (branche, fusionnée dans `main` le 14/12) |
+| 7. Chat client ↔ boutique (bulle « Aide et discussion » > « Écrire à la boutique », onglet Discussions dans l'admin) | `supabase/migrations/20261214000500_chat.sql`, `src/lib/chat.ts`, `src/components/shop-chat.tsx`, `src/components/store-bot.tsx`, `src/components/admin/chat-panel.tsx`, `src/lib/store/*` | lint + typecheck + 156 tests (dont 40 SQL) + export statique verts | voir `git log` | `v0.6.0-chat` (local) | oui (branche `feat/chat-boutique`) ; migration 500 NON appliquée en ligne, en attente de l'accord d'Oscar |
+
+## Mise en ligne du 14/12
+
+- Accord d'Oscar à 10:52 UTC. Migrations 200 (achats), 300 (équipe et paiements) et 400 (vitrine et
+  échanges) appliquées sur la base en ligne ; propriétaire déclaré avec son adresse Gmail ; paiement en
+  ligne laissé coupé. Seuls des objets `ie_*` ont été touchés.
+- PR #1 fusionnée dans `main` (commit e74e052) : le déploiement GitHub Pages part de cette fusion.
+- Reste à faire par Oscar : variables du dépôt (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`)
+  et adresse du site dans Supabase *URL Configuration* ; première connexion pour créer son compte.
+- Chat : construit en démonstration ; rien n'est en ligne pour le chat sans l'accord d'Oscar.
 
 ## Mise en ligne
 

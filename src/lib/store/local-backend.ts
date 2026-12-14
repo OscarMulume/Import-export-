@@ -28,6 +28,24 @@ import {
   type SupplierMessageDraft,
 } from "../purchases";
 import { demoSlides, validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
+import {
+  chatPreview,
+  validateChatBody,
+  validateChatStart,
+  type ChatMessage,
+  type ChatStartInput,
+  type ChatStatus,
+  type ChatThread,
+  type CustomerChat,
+} from "../chat";
+import { RELEASE_DEFAULT_HOURS, isExpiredUnpaid, releaseNote } from "../stock-release";
+import {
+  isValidPosition,
+  validateCourierName,
+  type CourierView,
+  type DeliveryTracking,
+  type StartedDelivery,
+} from "../delivery";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -36,6 +54,7 @@ import {
   type DeliveryZone,
   type PlaceOrderInput,
   type ProductDraft,
+  type SecondFactorEnrollment,
   type StockReason,
   type StoreBackend,
   type StoreSettings,
@@ -48,6 +67,12 @@ export const LOCAL_ORDERS_KEY = "ie.orders.v2";
 export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
 export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
 export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
+export const LOCAL_CHAT_KEY = "ie.chat.v1";
+export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
+
+type LocalChatThread = ChatThread & { token: string };
+type LocalDelivery = DeliveryTracking & { reference: string; token: string };
+type LocalChat = { threads: LocalChatThread[]; messages: ChatMessage[] };
 
 /** En démonstration locale, la personne devant l'écran est le propriétaire. */
 const LOCAL_SESSION: AdminSession = {
@@ -234,6 +259,80 @@ export function createLocalBackend(
     }
   }
 
+  function readChat(): LocalChat {
+    try {
+      const raw = storage.getItem(LOCAL_CHAT_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (isRecord(parsed) && Array.isArray(parsed.threads) && Array.isArray(parsed.messages)) {
+        return {
+          threads: parsed.threads.filter(
+            (t): t is LocalChatThread => isRecord(t) && typeof t.id === "string" && typeof t.token === "string",
+          ),
+          messages: parsed.messages.filter(
+            (m): m is ChatMessage => isRecord(m) && typeof m.id === "string" && typeof m.threadId === "string",
+          ),
+        };
+      }
+    } catch {
+      // Sauvegarde illisible : on repart d'une liste vide.
+    }
+    return { threads: [], messages: [] };
+  }
+
+  function writeChat(chat: LocalChat): void {
+    try {
+      storage.setItem(
+        LOCAL_CHAT_KEY,
+        JSON.stringify({ threads: chat.threads.slice(-200), messages: chat.messages.slice(-3000) }),
+      );
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function publicThread(thread: LocalChatThread): ChatThread {
+    const { token: _token, ...rest } = thread;
+    void _token;
+    return rest;
+  }
+
+  function customerView(chat: LocalChat, thread: LocalChatThread): CustomerChat {
+    return {
+      thread: publicThread(thread),
+      messages: chat.messages.filter((m) => m.threadId === thread.id).slice(-200),
+    };
+  }
+
+  function readDeliveries(): LocalDelivery[] {
+    try {
+      const raw = storage.getItem(LOCAL_DELIVERIES_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (d): d is LocalDelivery => isRecord(d) && typeof d.reference === "string" && typeof d.token === "string",
+        );
+      }
+    } catch {
+      // Sauvegarde illisible : aucune livraison suivie.
+    }
+    return [];
+  }
+
+  function writeDeliveries(list: LocalDelivery[]): void {
+    try {
+      storage.setItem(LOCAL_DELIVERIES_KEY, JSON.stringify(list.slice(-200)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function tracking(delivery: LocalDelivery): DeliveryTracking {
+    const { reference: _r, token: _t, ...rest } = delivery;
+    void _r;
+    void _t;
+    return rest;
+  }
+
   function newId(): string {
     const hex = Array.from({ length: 32 }, () => Math.floor(random() * 16).toString(16)).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -251,14 +350,36 @@ export function createLocalBackend(
     }
   }
 
+  /** Même règle que la base : les commandes mobile money non payées libèrent leur stock après le délai. */
+  function releaseExpiredOrders(): void {
+    const snapshot = readSnapshot();
+    const hours = snapshot.settings.unpaidReleaseHours ?? RELEASE_DEFAULT_HOURS;
+    const orders = readOrders();
+    let changed = false;
+    const at = now();
+    for (let i = 0; i < orders.length; i += 1) {
+      const order = orders[i];
+      if (!isExpiredUnpaid(order, hours, at)) continue;
+      restock(snapshot, order);
+      orders[i] = { ...order, status: "cancelled", adminNote: releaseNote(hours) };
+      changed = true;
+    }
+    if (changed) {
+      writeSnapshot(snapshot);
+      writeOrders(orders);
+    }
+  }
+
   const backend: StoreBackend = {
     kind: "local",
 
     async loadSnapshot() {
+      releaseExpiredOrders();
       return readSnapshot();
     },
 
     async placeOrder(input: PlaceOrderInput) {
+      releaseExpiredOrders();
       const errors = validateCustomer(input.customer);
       if (Object.keys(errors).length > 0) {
         throw new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
@@ -385,7 +506,16 @@ export function createLocalBackend(
       // Rien à faire en démonstration locale.
     },
 
+    async startSecondFactor(): Promise<SecondFactorEnrollment> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
+    async verifySecondFactor(): Promise<AdminSession | null> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
     async listOrders() {
+      releaseExpiredOrders();
       return readOrders();
     },
 
@@ -679,6 +809,217 @@ export function createLocalBackend(
     async deletePromoSlide(id: string) {
       const snapshot = readSnapshot();
       writeSnapshot({ ...snapshot, slides: (snapshot.slides ?? []).filter((s) => s.id !== id) });
+    },
+
+    async openChat(input: ChatStartInput) {
+      const errors = validateChatStart(input);
+      const first = Object.values(errors)[0];
+      if (first) throw new StoreError("UNKNOWN", first);
+      const chat = readChat();
+      const at = now().toISOString();
+      const token = Array.from({ length: 48 }, () => Math.floor(random() * 16).toString(16)).join("");
+      const body = input.body.trim();
+      const thread: LocalChatThread = {
+        id: newId(),
+        token,
+        customerName: input.name.trim(),
+        customerPhone: input.phone.trim(),
+        status: "open",
+        shopUnread: 1,
+        customerUnread: 0,
+        lastMessageAt: at,
+        lastPreview: chatPreview(body),
+        createdAt: at,
+      };
+      const message: ChatMessage = { id: newId(), threadId: thread.id, sender: "customer", body, createdAt: at };
+      const next = { threads: [...chat.threads, thread], messages: [...chat.messages, message] };
+      writeChat(next);
+      return { token, ...customerView(next, thread) };
+    },
+
+    async customerChat(token: string) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.token === token);
+      if (!thread) return null;
+      thread.customerUnread = 0;
+      writeChat(chat);
+      return customerView(chat, thread);
+    },
+
+    async customerSendChat(token: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.token === token);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      const message: ChatMessage = {
+        id: newId(),
+        threadId: thread.id,
+        sender: "customer",
+        body: body.trim(),
+        createdAt: now().toISOString(),
+      };
+      Object.assign(thread, {
+        status: "open",
+        shopUnread: thread.shopUnread + 1,
+        lastMessageAt: message.createdAt,
+        lastPreview: chatPreview(message.body),
+      });
+      writeChat({ threads: chat.threads, messages: [...chat.messages, message] });
+      return message;
+    },
+
+    async listChatThreads() {
+      return readChat().threads.map(publicThread);
+    },
+
+    async listChatMessages(threadId: string) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      thread.shopUnread = 0;
+      writeChat(chat);
+      return chat.messages.filter((m) => m.threadId === threadId).slice(-500);
+    },
+
+    async replyChat(threadId: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      const message: ChatMessage = {
+        id: newId(),
+        threadId,
+        sender: "shop",
+        body: body.trim(),
+        createdAt: now().toISOString(),
+      };
+      Object.assign(thread, {
+        shopUnread: 0,
+        customerUnread: thread.customerUnread + 1,
+        lastMessageAt: message.createdAt,
+        lastPreview: chatPreview(message.body),
+      });
+      writeChat({ threads: chat.threads, messages: [...chat.messages, message] });
+      return message;
+    },
+
+    async setChatStatus(threadId: string, status: ChatStatus) {
+      const chat = readChat();
+      const thread = chat.threads.find((t) => t.id === threadId);
+      if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
+      thread.status = status;
+      writeChat(chat);
+    },
+
+    async startDelivery(reference: string, courierName: string): Promise<StartedDelivery> {
+      const nameError = validateCourierName(courierName);
+      if (nameError) throw new StoreError("UNKNOWN", nameError);
+      const orders = readOrders();
+      const index = findOrderIndex(orders, reference);
+      const order = orders[index];
+      if (!order || order.status === "cancelled" || order.status === "delivered") {
+        throw new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
+      }
+      if (
+        order.paymentMethod !== "cash" &&
+        (order.status === "pending_payment" || order.status === "awaiting_confirmation")
+      ) {
+        throw new StoreError("UNKNOWN", "Cette commande mobile money n’est pas encore payée : confirmez le paiement d’abord.");
+      }
+      const token = Array.from({ length: 64 }, () => Math.floor(random() * 16).toString(16)).join("");
+      const delivery: LocalDelivery = {
+        reference: order.reference,
+        token,
+        status: "active",
+        courierName: courierName.trim(),
+        startedAt: now().toISOString(),
+        endedAt: null,
+        position: null,
+      };
+      writeDeliveries([...readDeliveries().filter((d) => d.reference !== order.reference), delivery]);
+      if (order.status !== "shipped") {
+        orders[index] = { ...order, status: "shipped" };
+        writeOrders(orders);
+      }
+      return { token, delivery: tracking(delivery) };
+    },
+
+    async stopDelivery(reference: string) {
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.reference === reference.trim().toUpperCase() && d.status === "active");
+      if (!delivery) return;
+      delivery.status = "stopped";
+      delivery.endedAt = now().toISOString();
+      delivery.position = null;
+      writeDeliveries(list);
+    },
+
+    async listDeliveries() {
+      const result: Record<string, DeliveryTracking> = {};
+      for (const delivery of readDeliveries()) result[delivery.reference] = tracking(delivery);
+      return result;
+    },
+
+    async courierView(token: string): Promise<CourierView | null> {
+      const delivery = readDeliveries().find((d) => d.token === token);
+      if (!delivery) return null;
+      const order = readOrders().find((o) => o.reference === delivery.reference);
+      if (!order) return null;
+      return {
+        reference: order.reference,
+        customerName: order.customer.name,
+        customerPhone: order.customer.phone,
+        commune: order.customer.commune,
+        address: order.customer.address,
+        notes: order.customer.notes ?? null,
+        paymentMethod: order.paymentMethod,
+        orderStatus: order.status,
+        totals: { usd: order.totals.usd, cdf: order.totals.cdf },
+        delivery: tracking(delivery),
+      };
+    },
+
+    async courierPing(token: string, position) {
+      if (!isValidPosition(position.lat, position.lng)) {
+        throw new StoreError("UNKNOWN", "Position du téléphone invalide.");
+      }
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.token === token);
+      if (!delivery || delivery.status !== "active") throw new StoreError("NOT_FOUND", "Cette livraison est terminée.");
+      delivery.position = {
+        lat: position.lat,
+        lng: position.lng,
+        accuracy: Math.max(0, position.accuracy || 0),
+        at: now().toISOString(),
+      };
+      writeDeliveries(list);
+      return tracking(delivery);
+    },
+
+    async courierFinish(token: string) {
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.token === token && d.status === "active");
+      if (!delivery) throw new StoreError("NOT_FOUND", "Cette livraison est terminée.");
+      delivery.status = "done";
+      delivery.endedAt = now().toISOString();
+      delivery.position = null;
+      writeDeliveries(list);
+      const orders = readOrders();
+      const index = findOrderIndex(orders, delivery.reference);
+      if (orders[index]?.status === "shipped") {
+        orders[index] = { ...orders[index], status: "delivered" };
+        writeOrders(orders);
+      }
+      return tracking(delivery);
+    },
+
+    async trackDelivery(reference: string, phone: string) {
+      const order = readOrders().find((o) => o.reference === reference.trim().toUpperCase());
+      if (!order || phoneKey(order.customer.phone) !== phoneKey(phone) || phoneKey(phone).length < 8) return null;
+      const delivery = readDeliveries().find((d) => d.reference === order.reference);
+      return delivery ? tracking(delivery) : null;
     },
   };
 
