@@ -64,11 +64,11 @@ describe("administration (démonstration locale)", () => {
     expect(await screen.findByText(/fichier d’état est absent/)).toBeTruthy();
   });
 
-  it("dit honnêtement que les discussions passent par WhatsApp", async () => {
+  it("ouvre les discussions avec les clients", async () => {
     renderAdmin();
     fireEvent.click(await screen.findByRole("tab", { name: "Discussions" }));
     expect(await screen.findByRole("heading", { name: "Discussions avec les clients" })).toBeTruthy();
-    expect(screen.getByText("Aucune discussion enregistrée dans la boutique pour l’instant.")).toBeTruthy();
+    expect(await screen.findByText("Aucun message non lu")).toBeTruthy();
   });
 
   it("crée une fiche fournisseur et la propose dans un nouvel achat", async () => {

@@ -4,6 +4,15 @@ import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import {
+  validateChatBody,
+  validateChatStart,
+  type ChatMessage,
+  type ChatStartInput,
+  type ChatStatus,
+  type ChatThread,
+  type CustomerChat,
+} from "../chat";
+import {
   isPurchaseStatus,
   isSupplierChannel,
   isTransportMode,
@@ -57,6 +66,65 @@ function mapSlideRow(row: Row): PromoSlide {
     productId: str(row.product_id) || null,
     position: num(row.position),
     active: row.active === true,
+  };
+}
+
+function isRecord(value: unknown): value is Row {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mapChatMessageRow(row: Row): ChatMessage {
+  return {
+    id: String(row.id ?? ""),
+    threadId: str(row.thread_id),
+    sender: row.sender === "shop" ? "shop" : "customer",
+    body: str(row.body),
+    createdAt: str(row.created_at),
+  };
+}
+
+/** Réponse JSON des fonctions de chat (clés en camelCase). */
+function mapChatMessage(value: unknown): ChatMessage {
+  const row = isRecord(value) ? value : {};
+  return {
+    id: String(row.id ?? ""),
+    threadId: str(row.threadId),
+    sender: row.sender === "shop" ? "shop" : "customer",
+    body: str(row.body),
+    createdAt: str(row.createdAt),
+  };
+}
+
+function mapChatThreadRow(row: Row): ChatThread {
+  return {
+    id: str(row.id),
+    customerName: str(row.customer_name),
+    customerPhone: str(row.customer_phone),
+    status: row.status === "closed" ? "closed" : "open",
+    shopUnread: num(row.shop_unread),
+    customerUnread: num(row.customer_unread),
+    lastMessageAt: str(row.last_message_at),
+    lastPreview: str(row.last_preview),
+    createdAt: str(row.created_at),
+  };
+}
+
+export function mapCustomerChat(value: unknown): CustomerChat | null {
+  if (!isRecord(value) || !isRecord(value.thread)) return null;
+  const t = value.thread;
+  return {
+    thread: {
+      id: str(t.id),
+      customerName: str(t.customerName),
+      customerPhone: str(t.customerPhone),
+      status: t.status === "closed" ? "closed" : "open",
+      shopUnread: num(t.shopUnread),
+      customerUnread: num(t.customerUnread),
+      lastMessageAt: str(t.lastMessageAt),
+      lastPreview: str(t.lastPreview),
+      createdAt: str(t.createdAt),
+    },
+    messages: Array.isArray(value.messages) ? value.messages.map(mapChatMessage) : [],
   };
 }
 
@@ -321,6 +389,10 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
   if (message.includes("CASH_DISABLED"))
     return new StoreError("CASH_DISABLED", "Le paiement à la livraison est désactivé pour le moment.");
+  if (message.includes("TOO_MANY_MESSAGES"))
+    return new StoreError("TOO_MANY_MESSAGES", "Trop de messages d’un coup. Patientez quelques minutes puis réessayez.");
+  if (message.includes("INVALID_MESSAGE")) return new StoreError("UNKNOWN", "Écrivez votre message (1000 caractères au plus).");
+  if (message.includes("INVALID_NAME")) return new StoreError("UNKNOWN", "Indiquez votre nom (2 caractères minimum).");
   if (message.includes("TOO_MANY_ORDERS"))
     return new StoreError("TOO_MANY_ORDERS", "Trop de commandes avec ce numéro. Réessayez dans une heure.");
   if (message.includes("EMPTY_CART")) return new StoreError("EMPTY_CART", "Le panier est vide.");
@@ -694,6 +766,65 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async deletePromoSlide(id: string) {
       const { error } = await client.from("ie_promo_slides").delete().eq("id", id);
       if (error) throw toStoreError(error);
+    },
+
+    async openChat(input: ChatStartInput) {
+      const errors = validateChatStart(input);
+      const first = Object.values(errors)[0];
+      if (first) throw new StoreError("UNKNOWN", first);
+      const data = await rpc<unknown>("ie_chat_open", {
+        p_name: input.name.trim(),
+        p_phone: input.phone.trim(),
+        p_body: input.body.trim(),
+      });
+      const opened = mapCustomerChat(data);
+      const token = isRecord(data) && typeof data.token === "string" ? data.token : "";
+      if (!opened || !token) throw new StoreError("UNKNOWN", "La discussion n’a pas pu être ouverte. Réessayez.");
+      return { token, ...opened };
+    },
+
+    async customerChat(token: string) {
+      return mapCustomerChat(await rpc<unknown>("ie_chat_customer", { p_token: token }));
+    },
+
+    async customerSendChat(token: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      return mapChatMessage(await rpc<unknown>("ie_chat_customer_send", { p_token: token, p_body: body.trim() }));
+    },
+
+    async listChatThreads() {
+      const { data, error } = await client
+        .from("ie_chat_threads")
+        .select(
+          "id, customer_name, customer_phone, status, shop_unread, customer_unread, last_message_at, last_preview, created_at",
+        )
+        .order("last_message_at", { ascending: false })
+        .limit(200);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapChatThreadRow);
+    },
+
+    async listChatMessages(threadId: string) {
+      await rpc<unknown>("ie_chat_mark_read", { p_thread_id: threadId });
+      const { data, error } = await client
+        .from("ie_chat_messages")
+        .select("id, thread_id, sender, body, created_at")
+        .eq("thread_id", threadId)
+        .order("id", { ascending: false })
+        .limit(500);
+      if (error) throw toStoreError(error);
+      return (data ?? []).map(mapChatMessageRow).reverse();
+    },
+
+    async replyChat(threadId: string, body: string) {
+      const error = validateChatBody(body);
+      if (error) throw new StoreError("UNKNOWN", error);
+      return mapChatMessage(await rpc<unknown>("ie_chat_reply", { p_thread_id: threadId, p_body: body.trim() }));
+    },
+
+    async setChatStatus(threadId: string, status: ChatStatus) {
+      await rpc<unknown>("ie_chat_set_status", { p_thread_id: threadId, p_status: status });
     },
   };
 
