@@ -32,13 +32,14 @@ afterEach(() => {
 });
 
 describe("administration (démonstration locale)", () => {
-  it("ouvre sur le résumé avec les huit onglets du propriétaire", async () => {
+  it("ouvre sur le résumé avec les neuf onglets du propriétaire", async () => {
     renderAdmin();
     expect(await screen.findByRole("heading", { name: "Résumé" })).toBeTruthy();
     for (const label of [
       "Résumé",
       "Commandes",
       "Produits et stock",
+      "Vitrine",
       "Achats en Chine",
       "Fournisseurs",
       "Livraison",
@@ -66,6 +67,71 @@ describe("administration (démonstration locale)", () => {
     const purchase = screen.getByRole("form", { name: "Achat fournisseur" });
     expect(await within(purchase).findByRole("option", { name: "Atelier Yiwu (Yiwu)" })).toBeTruthy();
     expect(within(purchase).getByLabelText("Mode de transport")).toBeTruthy();
+  });
+
+  it("ouvre WhatsApp avec le texte et note l’échange, sans prétendre l’avoir envoyé", async () => {
+    const opened = vi.spyOn(window, "open").mockReturnValue(null);
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Fournisseurs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Nouveau fournisseur" }));
+    const form = screen.getByRole("form", { name: "Fiche fournisseur" });
+    fireEvent.change(within(form).getByLabelText("Nom du fournisseur"), { target: { value: "Usine Shenzhen" } });
+    fireEvent.change(within(form).getByLabelText("Téléphone ou WhatsApp"), { target: { value: "+86 138 0000 0000" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Enregistrer le fournisseur" }));
+
+    expect((await screen.findByRole("link", { name: "WhatsApp" })).getAttribute("href")).toBe(
+      "https://wa.me/8613800000000",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Échanges" }));
+    const thread = await screen.findByRole("region", { name: "Échanges avec Usine Shenzhen" });
+    expect(within(thread).getByText("Aucun échange noté.")).toBeTruthy();
+    fireEvent.change(within(thread).getByLabelText("Message"), { target: { value: "Prix pour 200 sacs ?" } });
+    fireEvent.click(within(thread).getByRole("button", { name: "Ouvrir dans WhatsApp et noter" }));
+
+    expect(await within(thread).findByText("Prix pour 200 sacs ?")).toBeTruthy();
+    expect(opened).toHaveBeenCalledWith(
+      "https://wa.me/8613800000000?text=Prix%20pour%20200%20sacs%20%3F",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(within(thread).queryByText(/envoyé avec succès/i)).toBeNull();
+
+    fireEvent.change(within(thread).getByLabelText("Sens"), { target: { value: "in" } });
+    fireEvent.change(within(thread).getByLabelText("Message"), { target: { value: "150 $ le lot" } });
+    fireEvent.click(within(thread).getByRole("button", { name: "Noter dans le journal" }));
+    expect(await within(thread).findByText("150 $ le lot")).toBeTruthy();
+    expect(within(thread).getByText(/Reçu du fournisseur · WhatsApp/)).toBeTruthy();
+  });
+
+  it("gère les affiches du carrousel : ajouter, réordonner, masquer, retirer", async () => {
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Vitrine" }));
+    const list = await screen.findByRole("list");
+    // Démonstration : les trois premiers produits du catalogue.
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    const firstTitle = within(list).getAllByRole("listitem")[0].querySelector("p")?.textContent ?? "";
+    const secondTitle = within(list).getAllByRole("listitem")[1].querySelector("p")?.textContent ?? "";
+
+    fireEvent.click(within(list).getAllByRole("button", { name: /^Descendre/ })[0]);
+    await waitFor(() =>
+      expect(within(list).getAllByRole("listitem")[0].querySelector("p")?.textContent?.slice(3)).toBe(
+        secondTitle.slice(3),
+      ),
+    );
+    expect(firstTitle).not.toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Nouvelle affiche" }));
+    const form = screen.getByRole("form", { name: "Affiche du carrousel" });
+    fireEvent.change(within(form).getByLabelText("Produit mis en avant"), {
+      target: { value: within(form).getByRole("option", { name: "Écouteurs sans fil" }).getAttribute("value") },
+    });
+    expect((within(form).getByLabelText("Titre") as HTMLInputElement).value).toBe("Écouteurs sans fil");
+    fireEvent.change(within(form).getByLabelText("Texte sous le titre"), { target: { value: "Arrivage de décembre" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Enregistrer l’affiche" }));
+    await waitFor(() => expect(within(screen.getByRole("list")).getAllByRole("listitem")).toHaveLength(4));
+
+    fireEvent.click(within(screen.getByRole("list")).getAllByRole("button", { name: "Retirer" })[3]);
+    await waitFor(() => expect(within(screen.getByRole("list")).getAllByRole("listitem")).toHaveLength(3));
   });
 
   it("montre l’équipe au propriétaire", async () => {

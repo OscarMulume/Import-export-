@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ProductGrid } from "@/components/product-grid";
+import { PromoCarousel } from "@/components/promo-carousel";
 import { categories, site } from "@/lib/site";
 
 const steps = [
@@ -80,6 +81,8 @@ export default function Home() {
           </div>
         </div>
       </section>
+
+      <PromoCarousel />
 
       <section aria-labelledby="categories-titre" className="container-page py-10">
         <div className="flex items-end justify-between gap-4">

@@ -9,15 +9,17 @@ import { OrdersPanel } from "./orders-panel";
 import { ProductsPanel } from "./products-panel";
 import { PurchasesPanel } from "./purchases-panel";
 import { SettingsPanel, ZonesPanel } from "./settings-panels";
+import { ShowcasePanel } from "./showcase-panel";
 import { SuppliersPanel } from "./suppliers-panel";
 import { TeamPanel } from "./team-panel";
 
-type Tab = "resume" | "commandes" | "produits" | "achats" | "fournisseurs" | "livraison" | "reglages" | "equipe";
+type Tab = "resume" | "commandes" | "produits" | "vitrine" | "achats" | "fournisseurs" | "livraison" | "reglages" | "equipe";
 
 const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "resume", label: "Résumé" },
   { id: "commandes", label: "Commandes" },
   { id: "produits", label: "Produits et stock" },
+  { id: "vitrine", label: "Vitrine" },
   { id: "achats", label: "Achats en Chine" },
   { id: "fournisseurs", label: "Fournisseurs" },
   { id: "livraison", label: "Livraison" },
@@ -314,6 +316,7 @@ export function AdminApp() {
         {tab === "resume" ? <DashboardPanel onOpen={setTab} /> : null}
         {tab === "commandes" ? <OrdersPanel /> : null}
         {tab === "produits" ? <ProductsPanel /> : null}
+        {tab === "vitrine" ? <ShowcasePanel /> : null}
         {tab === "achats" ? <PurchasesPanel /> : null}
         {tab === "fournisseurs" ? <SuppliersPanel /> : null}
         {tab === "livraison" ? <ZonesPanel /> : null}

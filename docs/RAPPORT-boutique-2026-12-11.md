@@ -12,6 +12,7 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
 
 | 4. Achats en Chine, coût de revient, marge, résumé admin, tests d'écrans | `supabase/migrations/20261211000200_achats.sql`, `src/lib/purchases.ts`, `src/components/admin/purchases-panel.tsx`, `dashboard-panel.tsx`, tests jsdom | 101 verts (dont 20 SQL, 5 écrans) | voir `git log` | non poussé (voir plus bas) | oui (branche) |
 | 5. Paiement mobile money en ligne (coupé par défaut), connexion Google + lien e-mail, propriétaire et équipe, fournisseurs, transport et douane | `supabase/migrations/20261211000200_achats.sql`, `20261211000300_equipe_paiements.sql`, `supabase/functions/mobile-money/*`, `src/lib/payments/*`, `src/components/admin/{suppliers,team}-panel.tsx`, `online-payment-panel.tsx` | lint + typecheck + 132 tests (dont 31 SQL) + export statique verts | voir `git log` | `v0.4.0-paiements-equipe` (local) | voir plus bas |
+| 6. Carrousel « meilleurs produits » (accueil + onglet Vitrine), WhatsApp et journal des échanges fournisseurs | `supabase/migrations/20261211000400_vitrine_messages.sql`, `src/lib/promo.ts`, `src/components/promo-carousel.tsx`, `src/components/admin/{showcase-panel,supplier-thread}.tsx` | lint + typecheck + 145 tests (dont 35 SQL) + export statique verts | voir `git log` | `v0.5.0-vitrine` (local) | oui (branche) |
 
 ## Mise en ligne
 
@@ -62,17 +63,17 @@ livraison, administration, puis mise en ligne (GitHub Pages + Supabase, offres g
   pawaPay et FlexPay (aucun compte marchand).
 - Hors de cette mission : la messagerie mail sécurisée pour l'application Laïka (tâche séparée).
 
-## Étape 6 (en pause, 11/12 19:05 Kinshasa)
+## Étape 6 (mise en pause le 11/12, reprise et terminée le 14/12)
 
 Oscar a donné le feu vert pour la mise en ligne, puis a fait passer l'application Malaïka en priorité.
 Travail mis en lieu sûr, rien appliqué en ligne :
 
-- Fait (non branché à l'écran) : migration `20261211000400_vitrine_messages.sql` (carrousel « meilleurs
-  produits », journal des échanges fournisseurs), `src/lib/promo.ts`, lien WhatsApp fournisseur, méthodes
-  correspondantes dans les deux backends.
-- Reste : écran du carrousel (accueil + onglet admin), écran des échanges fournisseurs, tests SQL de la
-  migration 400, puis mise en ligne (migrations 200 à 400, compte propriétaire, variables Pages, fusion de
-  la PR, réglages de connexion Supabase).
+- Fait le 14/12 : carrousel « meilleurs produits » sur l'accueil (défilement toutes les 6 s, arrêté si
+  l'appareil demande moins d'animations, boutons de 44 px), onglet Vitrine dans l'admin, bouton WhatsApp et
+  journal des échanges sur chaque fiche fournisseur. Rien n'est envoyé depuis la boutique : le bouton
+  WhatsApp ouvre l'application avec le texte, et l'échange est noté.
+- Reste : mise en ligne (migrations 200 à 400, compte propriétaire, variables Pages, fusion de la PR,
+  réglages de connexion Supabase), sur accord d'Oscar au moment de le faire.
 - Wave : agréé le 17/11/2026 ; aucune source ne montre encore une ouverture au public en RDC. Wave a une
   API de paiement documentée (docs.wave.com/checkout), mais les exemples sont en XOF et le CDF n'y figure
   pas ; une clé s'obtient depuis un compte Wave Business. À intégrer quand Oscar aura ce compte en RDC.

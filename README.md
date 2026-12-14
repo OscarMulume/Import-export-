@@ -85,6 +85,9 @@ d'administration et de commande sont testés avec jsdom et Testing Library.
 
 - `20261211000300_equipe_paiements.sql` : propriétaire et équipe (rôles `owner` / `admin`), réglages du
   paiement en ligne (modifiables par le propriétaire seul) et journal des paiements mobile money.
+- `20261211000400_vitrine_messages.sql` : affiches du carrousel « meilleurs produits » de l'accueil (le
+  visiteur ne lit que les affiches actives) et journal des échanges avec chaque fournisseur (réservé à
+  l'équipe, auteur imposé par la base, aucune suppression).
 
 Administration : page **`/admin`** (non indexée, absente du menu). Connexion avec **Google (Gmail)**,
 par **lien reçu par e-mail**, ou par mot de passe. L'accès exige une adresse **confirmée** et présente
@@ -101,7 +104,8 @@ OAuth créés dans Google Cloud) et laisser **Confirm email** activé ; ajouter 
 
 Onglets : Résumé (paiements à confirmer, commandes à préparer, ventes encaissées, stock bas, argent
 engagé chez le fournisseur, marchandises attendues sous 14 jours), Fournisseurs (fiches et historique
-d'achat), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
+d'achat, bouton WhatsApp, journal des échanges), Vitrine (affiches du carrousel : ajouter, réordonner,
+masquer, retirer), Équipe (propriétaire seulement), Achats en Chine (coût de revient avec transport, douane et autres frais
 répartis, marge par article, aide-mémoire d'achat), Commandes (confirmer un paiement, préparer, expédier, livrer, annuler avec remise en stock),
 Produits et stock (photos, prix USD/CDF, arrivages), Livraison (frais par zone), Réglages (numéros
 mobile money, WhatsApp, paiement à la livraison, mode démonstration).

@@ -24,11 +24,17 @@ const EQUIPE = readFileSync(
   "utf8",
 );
 
+const VITRINE = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261211000400_vitrine_messages.sql"),
+  "utf8",
+);
+
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
 async function migrateAll() {
   await db.exec(MIGRATION);
   await db.exec(ACHATS);
   await db.exec(EQUIPE);
+  await db.exec(VITRINE);
 }
 
 const USERS = {
@@ -144,6 +150,7 @@ afterAll(async () => {
 beforeEach(async () => {
   // Chaque test repart d'un état connu.
   await db.exec(`
+    delete from public.ie_promo_slides;
     delete from public.ie_orders;
     delete from public.ie_purchases;
     delete from public.ie_suppliers;
@@ -640,5 +647,99 @@ describe("paiement mobile money en ligne (PostgreSQL)", () => {
       as("admin", () => db.query("select public.ie_record_gateway_payment(gen_random_uuid(), 'completed')")),
     ).rejects.toThrow(/permission denied/);
     await expect(as("anon", () => db.query("select * from public.ie_payments"))).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("vitrine et échanges fournisseurs (PostgreSQL)", () => {
+  async function addSlide(fields: Record<string, unknown>, who: Who = "admin") {
+    return as(who, async () => {
+      const keys = Object.keys(fields);
+      const placeholders = keys.map((_, i) => `$${i + 1}`).join(", ");
+      const res = await db.query<{ id: string }>(
+        `insert into public.ie_promo_slides (${keys.join(", ")}) values (${placeholders}) returning id`,
+        Object.values(fields),
+      );
+      return res.rows[0].id;
+    });
+  }
+
+  async function supplierFor(name: string) {
+    return as("admin", async () => {
+      const res = await db.query<{ s: { id: string } }>("select public.ie_save_supplier($1::jsonb) as s", [
+        JSON.stringify({ name, phone: "+86 138 0000 0000" }),
+      ]);
+      return res.rows[0].s.id;
+    });
+  }
+
+  it("l'équipe gère les affiches ; le visiteur ne voit que les affiches actives", async () => {
+    const product = await productId("ecouteurs-sans-fil");
+    const shown = await addSlide({ title: "Écouteurs", product_id: product, position: 0 });
+    await addSlide({ title: "Bientôt", image_url: "https://example.com/a.jpg", position: 1, active: false }, "helper");
+
+    const visitor = await as("anon", () => db.query<{ id: string }>("select id from public.ie_promo_slides"));
+    expect(visitor.rows.map((r) => r.id)).toEqual([shown]);
+    const team = await as("admin", () => db.query("select id from public.ie_promo_slides"));
+    expect(team.rows).toHaveLength(2);
+
+    await as("admin", () => db.query("update public.ie_promo_slides set position = 5 where id = $1", [shown]));
+    await as("admin", () => db.query("delete from public.ie_promo_slides where id = $1", [shown]));
+    const left = await as("admin", () => db.query("select id from public.ie_promo_slides"));
+    expect(left.rows).toHaveLength(1);
+  });
+
+  it("refuse les affiches aux visiteurs, aux inconnus et aux adresses non confirmées", async () => {
+    const pirate = { title: "Pirate", image_url: "https://example.com/x.jpg" };
+    await expect(addSlide(pirate, "anon")).rejects.toThrow(/permission denied/);
+    await expect(addSlide(pirate, "stranger")).rejects.toThrow(/row-level security/);
+    await expect(addSlide(pirate, "unconfirmed")).rejects.toThrow(/row-level security/);
+    const id = await addSlide({ title: "Vraie affiche", image_url: "https://example.com/v.jpg" });
+    const removed = await as("stranger", () =>
+      db.query<{ id: string }>("delete from public.ie_promo_slides where id = $1 returning id", [id]),
+    );
+    expect(removed.rows).toHaveLength(0);
+  });
+
+  it("garde le journal des échanges : auteur imposé, lecture réservée à l'équipe, sans suppression", async () => {
+    const supplier = await supplierFor("Usine Shenzhen");
+    const note = await as("helper", async () => {
+      const res = await db.query<{ created_by: string }>(
+        "insert into public.ie_supplier_messages (supplier_id, direction, channel, body) values ($1, 'out', 'whatsapp', 'Prix pour 200 sacs ?') returning created_by",
+        [supplier],
+      );
+      return res.rows[0];
+    });
+    expect(note.created_by).toBe(USERS.helper.email);
+
+    await expect(
+      as("helper", () =>
+        db.query(
+          "insert into public.ie_supplier_messages (supplier_id, direction, channel, body, created_by) values ($1, 'in', 'whatsapp', 'x', 'faux@example.com')",
+          [supplier],
+        ),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      as("stranger", () =>
+        db.query(
+          "insert into public.ie_supplier_messages (supplier_id, direction, channel, body) values ($1, 'in', 'other', 'x')",
+          [supplier],
+        ),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    await expect(as("anon", () => db.query("select * from public.ie_supplier_messages"))).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(
+      as("admin", () => db.query("delete from public.ie_supplier_messages where supplier_id = $1", [supplier])),
+    ).rejects.toThrow(/permission denied/);
+    const seen = await as("stranger", () => db.query("select id from public.ie_supplier_messages"));
+    expect(seen.rows).toHaveLength(0);
+  });
+
+  it("se rejoue sans erreur", async () => {
+    await migrateAll();
+    const res = await as("anon", () => db.query("select id from public.ie_promo_slides"));
+    expect(res.rows).toHaveLength(0);
   });
 });

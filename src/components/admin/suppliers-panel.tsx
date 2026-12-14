@@ -5,6 +5,7 @@ import { formatUsd } from "@/lib/money";
 import {
   emptySupplier,
   supplierStats,
+  supplierWhatsappLink,
   validateSupplier,
   type Purchase,
   type Supplier,
@@ -12,13 +13,14 @@ import {
 } from "@/lib/purchases";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback, Field, Toggle } from "./fields";
+import { SupplierThread } from "./supplier-thread";
 
 const TEXT_FIELDS: { key: keyof SupplierDraft; label: string; hint?: string; type?: string; max: number }[] = [
   { key: "name", label: "Nom du fournisseur", hint: "Société, boutique Alibaba ou 1688, vendeur WeChat…", max: 120 },
   { key: "country", label: "Pays", max: 60 },
   { key: "city", label: "Ville", hint: "Guangzhou, Yiwu, Shenzhen…", max: 60 },
   { key: "contactName", label: "Personne de contact", max: 120 },
-  { key: "phone", label: "Téléphone ou WhatsApp", type: "tel", max: 40 },
+  { key: "phone", label: "Téléphone ou WhatsApp", hint: "Avec l’indicatif du pays, ex. +86 pour la Chine.", type: "tel", max: 40 },
   { key: "wechat", label: "Identifiant WeChat", max: 60 },
   { key: "email", label: "E-mail", type: "email", max: 120 },
   { key: "website", label: "Site ou page boutique", hint: "Adresse complète, commençant par https://", type: "url", max: 300 },
@@ -147,6 +149,7 @@ export function SuppliersPanel() {
   const [editing, setEditing] = useState<SupplierDraft | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [talking, setTalking] = useState<Supplier | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -202,6 +205,8 @@ export function SuppliersPanel() {
         />
       ) : null}
 
+      {talking ? <SupplierThread key={talking.id} supplier={talking} onClose={() => setTalking(null)} /> : null}
+
       <Feedback message={error} tone="error" />
       {suppliers === null && !error ? <p className="text-sm text-muted">Chargement…</p> : null}
       {suppliers && suppliers.length === 0 ? (
@@ -232,13 +237,32 @@ export function SuppliersPanel() {
                       stats.openPurchases > 0 ? ` · ${stats.openPurchases} en cours` : ""
                     }${stats.lastOrderedOn ? ` · dernier le ${stats.lastOrderedOn}` : ""}`}
               </p>
-              <button
-                type="button"
-                className="btn btn-ghost btn-compact"
-                onClick={() => open({ ...supplier })}
-              >
-                Modifier
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {supplierWhatsappLink(supplier.phone) ? (
+                  <a
+                    href={supplierWhatsappLink(supplier.phone) ?? undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-ghost btn-compact min-h-11"
+                  >
+                    WhatsApp
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact min-h-11"
+                  onClick={() => setTalking(supplier)}
+                >
+                  Échanges
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact min-h-11"
+                  onClick={() => open({ ...supplier })}
+                >
+                  Modifier
+                </button>
+              </div>
             </article>
           );
         })}
