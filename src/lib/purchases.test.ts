@@ -3,6 +3,7 @@ import { demoProducts } from "./catalogue";
 import type { Order } from "./order";
 import {
   dashboardSummary,
+  kinshasaDay,
   generatePurchaseReference,
   isIsoDate,
   landedCosts,
@@ -176,5 +177,14 @@ describe("fournisseurs, transport et douane", () => {
     const summary = dashboardSummary([], [], purchases, "2026-12-11");
     expect(summary.arrivingSoon.map((p) => p.reference)).toEqual(["B", "A"]);
     expect(summary.openPurchases).toBe(3);
+  });
+
+  it("compte les commandes du jour à l'heure de Kinshasa, pas à l'heure UTC", () => {
+    const at = (createdAt: string, status: Order["status"] = "pending_payment"): Order =>
+      ({ status, demo: false, createdAt, totals: { usd: 1, cdf: 2800 } }) as Order;
+    // 23 h 30 UTC le 13/12 = 0 h 30 le 14/12 à Kinshasa : c'est une commande du 14.
+    const orders = [at("2026-12-13T23:30:00Z"), at("2026-12-13T22:59:00Z"), at("2026-12-14T10:00:00Z", "cancelled")];
+    expect(dashboardSummary(orders, [], [], "2026-12-14").todayOrders).toBe(1);
+    expect(kinshasaDay(new Date("2026-12-13T23:30:00Z"))).toBe("2026-12-14");
   });
 });

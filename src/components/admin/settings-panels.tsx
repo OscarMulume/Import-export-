@@ -205,6 +205,11 @@ export function SettingsPanel({ isOwner }: { isOwner: boolean }) {
 
       <div className="card space-y-4 p-5">
         <h3 className="font-semibold">Numéros de réception mobile money</h3>
+        {isOwner ? null : (
+          <p className="text-sm text-muted">
+            Seul le propriétaire peut changer ces numéros : ce sont eux qui reçoivent l’argent des clients.
+          </p>
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           {MOBILE_MONEY.map((item) => (
             <Field key={item.id} id={`reglage-${item.id}`} label={item.label}>
@@ -217,6 +222,7 @@ export function SettingsPanel({ isOwner }: { isOwner: boolean }) {
                 }
                 className={adminInput}
                 placeholder="Non configuré"
+                disabled={!isOwner}
               />
             </Field>
           ))}

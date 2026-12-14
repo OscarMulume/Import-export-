@@ -32,23 +32,43 @@ afterEach(() => {
 });
 
 describe("administration (démonstration locale)", () => {
-  it("ouvre sur le résumé avec les neuf onglets du propriétaire", async () => {
+  it("ouvre sur le tableau de bord, avec les deux espaces et le menu de la gestion du site", async () => {
     renderAdmin();
-    expect(await screen.findByRole("heading", { name: "Résumé" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Tableau de bord" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gestion du site", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gestion du code", pressed: false })).toBeTruthy();
     for (const label of [
-      "Résumé",
+      "Tableau de bord",
       "Commandes",
       "Produits et stock",
       "Vitrine",
-      "Achats en Chine",
+      "Discussions",
       "Fournisseurs",
+      "Achats en Chine",
       "Livraison",
-      "Réglages",
-      "Équipe",
+      "Paiements et réglages",
+      "Équipe et rôles",
     ]) {
       expect(screen.getByRole("tab", { name: label })).toBeTruthy();
     }
     expect(screen.getByText("Paiements à confirmer")).toBeTruthy();
+    expect(screen.getByText("Commandes du jour")).toBeTruthy();
+  });
+
+  it("passe à l’espace « Gestion du code » et cache alors le menu du site", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("absent", { status: 404 }));
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("button", { name: "Gestion du code" }));
+    expect(await screen.findByRole("heading", { name: "Gestion du code" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Commandes" })).toBeNull();
+    expect(await screen.findByText(/fichier d’état est absent/)).toBeTruthy();
+  });
+
+  it("dit honnêtement que les discussions passent par WhatsApp", async () => {
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Discussions" }));
+    expect(await screen.findByRole("heading", { name: "Discussions avec les clients" })).toBeTruthy();
+    expect(screen.getByText("Aucune discussion enregistrée dans la boutique pour l’instant.")).toBeTruthy();
   });
 
   it("crée une fiche fournisseur et la propose dans un nouvel achat", async () => {
@@ -136,7 +156,7 @@ describe("administration (démonstration locale)", () => {
 
   it("montre l’équipe au propriétaire", async () => {
     renderAdmin();
-    fireEvent.click(await screen.findByRole("tab", { name: "Équipe" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Équipe et rôles" }));
     expect(await screen.findByRole("heading", { name: "Équipe" })).toBeTruthy();
   });
 

@@ -7,7 +7,10 @@ import { StoreBot } from "@/components/store-bot";
 import { CartProvider } from "@/lib/cart-context";
 import { StoreProvider } from "@/lib/store-context";
 import { site } from "@/lib/site";
+import { siteUrl } from "@/lib/seo";
 import "./globals.css";
+
+const adresse = siteUrl();
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -20,6 +23,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  ...(adresse ? { metadataBase: new URL(`${adresse}/`) } : {}),
   title: {
     default: `${site.name} — ${site.tagline}`,
     template: `%s · ${site.name}`,
@@ -32,7 +36,10 @@ export const metadata: Metadata = {
     description: site.description,
     locale: "fr_CD",
     type: "website",
+    siteName: site.name,
+    ...(adresse ? { url: `${adresse}/` } : {}),
   },
+  twitter: { card: "summary", title: `${site.name} — ${site.tagline}`, description: site.description },
 };
 
 export const viewport: Viewport = {

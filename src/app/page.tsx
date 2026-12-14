@@ -65,7 +65,7 @@ export default function Home() {
                   </div>
                   <span
                     aria-hidden="true"
-                    className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold text-accent"
+                    className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold text-accent-strong"
                   >
                     0{index + 1}
                   </span>

@@ -5,6 +5,7 @@ import { getAvailablePaymentLogos } from "@/lib/payment-logos";
 export const metadata: Metadata = {
   title: "Commande",
   description: "Commande invité, choix du moyen de paiement et confirmation.",
+  robots: { index: false, follow: true },
 };
 
 export default function CommandePage() {

@@ -45,9 +45,10 @@ export function DashboardPanel({ onOpen }: { onOpen: (tab: "commandes" | "produi
   return (
     <section aria-labelledby="resume-titre" className="space-y-5">
       <h2 id="resume-titre" className="text-xl font-semibold">
-        Résumé
+        Tableau de bord
       </h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Tile label="Commandes du jour" value={String(summary.todayOrders)} hint="Jour de Kinshasa, hors annulées" />
         <Tile label="Paiements à confirmer" value={String(summary.toConfirm)} />
         <Tile label="Commandes à préparer" value={String(summary.toPrepare)} />
         <Tile label="En livraison" value={String(summary.inDelivery)} />

@@ -743,3 +743,31 @@ describe("vitrine et échanges fournisseurs (PostgreSQL)", () => {
     expect(res.rows).toHaveLength(0);
   });
 });
+
+describe("proposition du 14/12 : numéros de réception réservés au propriétaire (non appliquée en ligne)", () => {
+  const PROPOSITION = readFileSync(
+    join(process.cwd(), "docs/migrations-proposees/20261214000000_numeros_paiement_proprietaire.sql"),
+    "utf8",
+  );
+
+  it("sans la proposition, un administrateur peut changer le numéro M-Pesa (défaut C1)", async () => {
+    await as("helper", () => db.query("update public.ie_settings set mpesa_number = '0810000001'"));
+    const r = await db.query<{ mpesa_number: string }>("select mpesa_number from public.ie_settings");
+    expect(r.rows[0].mpesa_number).toBe("0810000001");
+  });
+
+  it("avec la proposition, seul le propriétaire change les numéros ; le reste reste ouvert aux administrateurs", async () => {
+    await db.exec(PROPOSITION);
+    for (const colonne of ["mpesa_number", "airtel_number", "orange_number", "afrimoney_number"]) {
+      await expect(
+        as("helper", () => db.query(`update public.ie_settings set ${colonne} = '0899999999'`)),
+      ).rejects.toThrow(/OWNER_ONLY/);
+    }
+    await as("admin", () => db.query("update public.ie_settings set mpesa_number = '0810000002'"));
+    await as("helper", () => db.query("update public.ie_settings set contact_phone = '0810000003'"));
+    const r = await db.query<{ mpesa_number: string; contact_phone: string }>(
+      "select mpesa_number, contact_phone from public.ie_settings",
+    );
+    expect(r.rows[0]).toEqual({ mpesa_number: "0810000002", contact_phone: "0810000003" });
+  });
+});
