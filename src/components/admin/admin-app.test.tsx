@@ -2,9 +2,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEMO_STOCK } from "@/lib/catalogue";
-import { LOCAL_STORE_KEY } from "@/lib/store/local-backend";
+import { createLocalBackend, LOCAL_STORE_KEY } from "@/lib/store/local-backend";
 import { StoreProvider } from "@/lib/store-context";
 import { AdminApp } from "./admin-app";
+import { SecondFactorChallenge } from "./second-factor";
 
 function renderAdmin() {
   return render(
@@ -198,5 +199,46 @@ describe("administration (démonstration locale)", () => {
     const form = screen.getByRole("form", { name: "Achat fournisseur" });
     fireEvent.submit(form);
     expect(await within(form).findByText("Indiquez le nom du fournisseur.")).toBeTruthy();
+  });
+});
+
+describe("livraison suivie et messages au client (démonstration locale)", () => {
+  it("confie la commande au livreur, donne son lien et prépare le message au client", async () => {
+    const order = await createLocalBackend(window.localStorage).placeOrder({
+      customer: { name: "Marie Client", phone: "0820000002", commune: "Limete", address: "Avenue 5, Limete" },
+      lines: [{ productId: "acc-001", quantity: 1 }],
+      paymentMethod: "cash",
+    });
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("tab", { name: "Commandes" }));
+    fireEvent.click(await screen.findByText(order.reference));
+
+    const message = await screen.findByTestId("message-client");
+    expect(message.textContent).toContain("Bonjour Marie");
+    expect(screen.getByRole("link", { name: "Prévenir par WhatsApp" }).getAttribute("href")).toMatch(
+      /^https:\/\/wa\.me\/243820000002\?text=/,
+    );
+
+    fireEvent.change(screen.getByLabelText("Nom du livreur"), { target: { value: "Patrick" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confier au livreur" }));
+    expect((await screen.findByTestId("lien-livreur")).textContent).toMatch(/\/livreur\/#[a-f0-9]{64}$/);
+    expect(screen.getByText(/Livreur : Patrick · en cours/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Arrêter le suivi" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("message-client").textContent).toContain("en route"));
+  });
+});
+
+describe("double authentification", () => {
+  it("n'ouvre rien tant que le code n'est pas accepté", async () => {
+    const verified = vi.fn();
+    render(
+      <StoreProvider>
+        <SecondFactorChallenge email="patron@example.com" onVerified={verified} onSignOut={() => {}} />
+      </StoreProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("Code à 6 chiffres"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Valider" }));
+    expect(await screen.findByText(/reliée à sa base en ligne/)).toBeTruthy();
+    expect(verified).not.toHaveBeenCalled();
   });
 });

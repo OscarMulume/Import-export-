@@ -36,6 +36,10 @@ const NUMEROS = readFileSync(
 );
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const DOUBLE_AUTH = readFileSync(
+  join(process.cwd(), "supabase/migrations/20261214000900_double_authentification.sql"),
+  "utf8",
+);
 
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
 async function migrateAll() {
@@ -47,6 +51,7 @@ async function migrateAll() {
   await db.exec(NUMEROS);
   await db.exec(LIBERATION);
   await db.exec(LIVRAISON);
+  await db.exec(DOUBLE_AUTH);
 }
 
 const USERS = {
@@ -59,6 +64,7 @@ const USERS = {
 const SUPABASE_STUBS = `
 create schema if not exists auth;
 create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
+create table auth.mfa_factors (id uuid primary key, user_id uuid not null, factor_type text not null, status text not null);
 create or replace function auth.uid() returns uuid language sql stable as $$
   select nullif(coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub', '')::uuid
 $$;
@@ -162,6 +168,7 @@ afterAll(async () => {
 beforeEach(async () => {
   // Chaque test repart d'un état connu.
   await db.exec(`
+    delete from auth.mfa_factors;
     delete from public.ie_promo_slides;
     delete from public.ie_chat_threads;
     delete from public.ie_orders;
@@ -1062,5 +1069,38 @@ describe("suivi du colis sur une carte (PostgreSQL)", () => {
     await db.exec(LIVRAISON);
     const r = await db.query<{ n: number }>("select count(*)::int as n from public.ie_deliveries");
     expect(r.rows[0].n).toBe(0);
+  });
+});
+
+describe("double authentification de l'administration (PostgreSQL)", () => {
+  async function isAdminWith(aal: "aal1" | "aal2"): Promise<boolean> {
+    const claims = { sub: USERS.owner.sub, email: USERS.owner.email, role: "authenticated", aal };
+    await db.exec(`select set_config('request.jwt.claims', '${JSON.stringify(claims)}', false)`);
+    await db.exec("set role authenticated");
+    try {
+      const res = await db.query<{ ok: boolean }>("select public.ie_is_admin() as ok");
+      return res.rows[0].ok;
+    } finally {
+      await db.exec("reset role");
+    }
+  }
+
+  it("ne change rien tant que le membre n'a pas activé de code", async () => {
+    expect(await isAdminWith("aal1")).toBe(true);
+  });
+
+  it("exige le code une fois activé : un mot de passe seul ne suffit plus", async () => {
+    await db.exec(
+      `insert into auth.mfa_factors (id, user_id, factor_type, status) values (gen_random_uuid(), '${USERS.owner.sub}', 'totp', 'verified')`,
+    );
+    expect(await isAdminWith("aal1")).toBe(false);
+    expect(await isAdminWith("aal2")).toBe(true);
+  });
+
+  it("ignore un code commencé mais jamais vérifié", async () => {
+    await db.exec(
+      `insert into auth.mfa_factors (id, user_id, factor_type, status) values (gen_random_uuid(), '${USERS.owner.sub}', 'totp', 'unverified')`,
+    );
+    expect(await isAdminWith("aal1")).toBe(true);
   });
 });

@@ -54,6 +54,7 @@ import {
   type DeliveryZone,
   type PlaceOrderInput,
   type ProductDraft,
+  type SecondFactorEnrollment,
   type StockReason,
   type StoreBackend,
   type StoreSettings,
@@ -503,6 +504,14 @@ export function createLocalBackend(
 
     async signOut() {
       // Rien à faire en démonstration locale.
+    },
+
+    async startSecondFactor(): Promise<SecondFactorEnrollment> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
+    },
+
+    async verifySecondFactor(): Promise<AdminSession | null> {
+      throw new StoreError("UNKNOWN", LOCAL_ONLY);
     },
 
     async listOrders() {

@@ -72,6 +72,19 @@ export type AdminSession = {
   /** null = pas dans l'équipe, ou adresse pas encore confirmée. */
   role: AdminRole | null;
   emailConfirmed: boolean;
+  /**
+   * Double authentification (code d'une application) : « off » pas activée, « on » activée et validée pour
+   * cette session, « pending » activée mais le code reste à saisir. Absent = inconnu (démonstration).
+   */
+  secondFactor?: "off" | "on" | "pending";
+};
+
+export type SecondFactorEnrollment = {
+  factorId: string;
+  /** Image du QR code (data URL SVG) à scanner avec l'application d'authentification. */
+  qrCode: string;
+  /** Clé à saisir à la main si le scan est impossible. */
+  secret: string;
 };
 
 export type TeamMember = {
@@ -142,6 +155,13 @@ export interface StoreBackend {
   /** Envoie un lien de connexion à usage unique à cette adresse. */
   sendSignInLink(email: string): Promise<void>;
   signOut(): Promise<void>;
+  /** Commence l'activation de la double authentification (application type Google Authenticator). */
+  startSecondFactor(): Promise<SecondFactorEnrollment>;
+  /**
+   * Vérifie un code à 6 chiffres. Avec factorId : termine l'activation ; sans : valide la connexion en cours.
+   * Renvoie la session mise à jour.
+   */
+  verifySecondFactor(code: string, factorId?: string): Promise<AdminSession | null>;
 
   listTeam(): Promise<TeamMember[]>;
   addTeamMember(email: string): Promise<TeamMember[]>;

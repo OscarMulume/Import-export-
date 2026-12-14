@@ -14,6 +14,7 @@ import { ShowcasePanel } from "./showcase-panel";
 import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
 import { TeamPanel } from "./team-panel";
+import { SecondFactorChallenge, SecondFactorSetup } from "./second-factor";
 
 type Tab =
   | "resume"
@@ -260,6 +261,16 @@ export function AdminApp() {
     );
   }
 
+  if (session.secondFactor === "pending") {
+    return (
+      <SecondFactorChallenge
+        email={session.email}
+        onVerified={(updated) => setSession(updated)}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
   if (!session.emailConfirmed) {
     return (
       <div className="card mx-auto max-w-md space-y-3 p-6">
@@ -307,6 +318,8 @@ export function AdminApp() {
           </button>
         ) : null}
       </div>
+
+      {mode === "supabase" ? <SecondFactorSetup session={session} onChanged={(updated) => setSession(updated)} /> : null}
 
       <nav aria-label="Espaces de l’administration" className="flex flex-wrap gap-2">
         {(

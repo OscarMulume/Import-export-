@@ -1,0 +1,120 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { forgetMyOrders, OPEN_SHOP_CHAT_EVENT, readMyOrders, type MyOrder } from "@/lib/last-order";
+import { formatDualPrice } from "@/lib/money";
+import { formatOrderDate, orderStatusLabel, orderStatusTone, type Order } from "@/lib/order";
+import { useStore } from "@/lib/store-context";
+
+type Row = { saved: MyOrder; order: Order | null; failed: boolean };
+
+/**
+ * « Mon espace » sans compte : les commandes passées depuis ce navigateur, leur état à jour, le suivi et la
+ * discussion avec la boutique. Rien n'est demandé au client en plus de ce qu'il a donné à la commande.
+ */
+export function CustomerSpace() {
+  const { backend } = useStore();
+  const [rows, setRows] = useState<Row[] | null>(null);
+
+  const load = useCallback(async () => {
+    const saved = readMyOrders();
+    const result: Row[] = [];
+    for (const item of saved) {
+      try {
+        result.push({ saved: item, order: await backend().trackOrder(item.reference, item.phone), failed: false });
+      } catch {
+        result.push({ saved: item, order: null, failed: true });
+      }
+    }
+    setRows(result);
+  }, [backend]);
+
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  function forget() {
+    if (!window.confirm("Effacer la liste de vos commandes de cet appareil ? La boutique garde vos commandes.")) return;
+    forgetMyOrders();
+    setRows([]);
+  }
+
+  return (
+    <div className="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
+      <section aria-labelledby="mes-commandes" className="card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="mes-commandes" className="text-lg font-semibold">
+            Mes commandes
+          </h2>
+          <button type="button" className="btn btn-ghost btn-compact" onClick={() => void load()}>
+            Actualiser
+          </button>
+        </div>
+
+        {rows === null ? <p className="text-sm text-muted">Chargement…</p> : null}
+        {rows && rows.length === 0 ? (
+          <p className="text-sm text-muted">
+            Aucune commande passée depuis cet appareil. Une commande passée ailleurs se retrouve dans{" "}
+            <Link href="/suivi" className="text-accent hover:underline">
+              Suivi de commande
+            </Link>{" "}
+            avec sa référence et votre téléphone.
+          </p>
+        ) : null}
+
+        <ul className="space-y-3">
+          {(rows ?? []).map(({ saved, order, failed }) => (
+            <li key={saved.reference} className="rounded-2xl border border-line p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-sm font-semibold">{saved.reference}</span>
+                {order ? (
+                  <span className={`badge ${orderStatusTone(order.status)}`}>{orderStatusLabel(order.status)}</span>
+                ) : (
+                  <span className="text-xs text-muted">{failed ? "État indisponible pour le moment" : "Introuvable"}</span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted">
+                {formatOrderDate(order?.createdAt ?? saved.placedAt)}
+                {order ? ` · ${order.items.length} article(s) · ${formatDualPrice(order.totals)}` : ""}
+              </p>
+              <Link
+                href={`/suivi?ref=${encodeURIComponent(saved.reference)}`}
+                className="mt-2 inline-block text-sm font-medium text-accent hover:underline"
+              >
+                {order?.status === "shipped" ? "Voir le colis sur la carte" : "Suivre la commande"}
+              </Link>
+            </li>
+          ))}
+        </ul>
+
+        {rows && rows.length > 0 ? (
+          <button type="button" className="btn btn-ghost btn-compact text-danger" onClick={forget}>
+            Effacer cette liste de l’appareil
+          </button>
+        ) : null}
+      </section>
+
+      <aside aria-labelledby="mes-echanges" className="card space-y-3 p-5">
+        <h2 id="mes-echanges" className="text-lg font-semibold">
+          Discuter avec la boutique
+        </h2>
+        <p className="text-sm text-muted">
+          Une question sur une commande, un produit ou une livraison ? Écrivez-nous : une personne de l’équipe répond
+          aux heures d’ouverture.
+        </p>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => window.dispatchEvent(new Event(OPEN_SHOP_CHAT_EVENT))}
+        >
+          Écrire à la boutique
+        </button>
+        <p className="text-xs text-muted">
+          Pas de compte ni de mot de passe : vos commandes et votre discussion sont retrouvées grâce à ce navigateur.
+          Sur un autre téléphone, utilisez Suivi de commande avec votre référence.
+        </p>
+      </aside>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { answerBot, botWelcome, type BotReply } from "@/lib/bot";
+import { OPEN_SHOP_CHAT_EVENT } from "@/lib/last-order";
 import { useStore } from "@/lib/store-context";
 import { ShopChat } from "./shop-chat";
 
@@ -32,6 +33,15 @@ export function StoreBot() {
   useEffect(() => {
     if (open && tab === "bot") inputRef.current?.focus();
   }, [open, tab]);
+
+  useEffect(() => {
+    function openShopChat() {
+      setTab("shop");
+      setOpen(true);
+    }
+    window.addEventListener(OPEN_SHOP_CHAT_EVENT, openShopChat);
+    return () => window.removeEventListener(OPEN_SHOP_CHAT_EVENT, openShopChat);
+  }, []);
 
   function send(value: string) {
     const trimmed = value.trim();

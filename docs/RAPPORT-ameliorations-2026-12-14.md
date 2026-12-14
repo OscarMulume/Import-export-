@@ -10,6 +10,7 @@ migration attend l'accord d'Oscar.
 | 2. Numéros mobile money réservés au propriétaire, stock libéré après 24 h sans paiement (réglable de 1 à 168 h) | migrations 600 et 700, stock-release.ts, backends, settings-panels.tsx | 181 verts | 52e411f | — | oui (branche) |
 | 3. Visuel de partage 1200 × 630 pour WhatsApp et Facebook | app/partage.png/route.tsx, layout.tsx, seo.ts | 182 verts | ae424b5 | — | oui (branche) |
 | 4. Suivi du colis sur une carte et messages au client | migration 800, delivery.ts, notify.ts, courier-app.tsx, delivery-tracker.tsx, delivery-map.tsx, admin/order-delivery.tsx | 194 verts, lint, typecheck, export statique | voir journal git | v0.7.0-suivi-colis (local) | oui (branche) ; tag : refusé par le proxy |
+| 5. Mon espace client (sans compte) et double authentification de l’administration | last-order.ts, customer-space.tsx, app/compte, migration 900, second-factor.tsx, admin-app.tsx | 201 verts, lint, typecheck, export statique | voir journal git | v0.8.0-espace-client (local) | oui (branche) ; tag : refusé par le proxy |
 
 ## Ce que fait l'étape 4
 
@@ -23,6 +24,17 @@ migration attend l'accord d'Oscar.
   depuis son téléphone, au seul numéro du client. Gratuit ; rien ne part tout seul.
 - Un envoi entièrement automatique demanderait un fournisseur payant (WhatsApp Business Platform de Meta, ou un
   service SMS) : non fait, tarifs à vérifier avec Oscar avant tout choix.
+
+## Ce que fait l'étape 5
+
+- **Mon espace** (`/compte/`, dans le menu) : les commandes passées depuis ce navigateur (20 au plus), leur état
+  à jour, « Suivre la commande » ou « Voir le colis sur la carte », et « Écrire à la boutique » qui ouvre la
+  discussion. Pas de compte client : rien de plus n'est demandé, et le client peut effacer la liste de l'appareil.
+- **Double authentification** de l'administration (code d'une application gratuite, TOTP de Supabase Auth) :
+  activable par chaque membre dans l'administration ; ensuite un code est demandé à chaque connexion et la base
+  refuse les droits sans lui (migration 900). Sans activation, rien ne change.
+- Réglages du compte Supabase d'Oscar non modifiés (protection des mots de passe divulgués, etc.) : à faire par
+  lui, étapes dans le message de fin.
 
 ## Ce qui n'a pas pu être testé ici
 

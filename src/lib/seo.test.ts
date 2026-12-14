@@ -20,7 +20,7 @@ describe("référencement", () => {
 
   it("interdit l'indexation des pages privées et donne le plan du site", () => {
     const r = robotsRules("https://exemple.org/boutique");
-    expect(r.rules[0].disallow).toEqual(["/admin/", "/panier/", "/commande/", "/livreur/"]);
+    expect(r.rules[0].disallow).toEqual(["/admin/", "/panier/", "/commande/", "/livreur/", "/compte/"]);
     expect(r.sitemap).toBe("https://exemple.org/boutique/sitemap.xml");
   });
 });

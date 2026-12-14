@@ -504,7 +504,19 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     const emailConfirmed = Boolean(user?.email_confirmed_at);
     const role = emailConfirmed ? await rpc<string | null>("ie_admin_role", {}) : null;
     const known: AdminRole | null = role === "owner" || role === "admin" ? role : null;
-    return { email, isAdmin: known !== null, role: known, emailConfirmed };
+    return { email, isAdmin: known !== null, role: known, emailConfirmed, secondFactor: await secondFactorState() };
+  }
+
+  /** Niveau de la session : « pending » si un code est activé mais pas encore saisi pour cette connexion. */
+  async function secondFactorState(): Promise<"off" | "on" | "pending"> {
+    try {
+      const { data } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!data) return "off";
+      if (data.currentLevel === "aal2") return "on";
+      return data.nextLevel === "aal2" ? "pending" : "off";
+    } catch {
+      return "off";
+    }
   }
 
   const backend: StoreBackend = {
@@ -594,6 +606,39 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async signOut() {
       await client.auth.signOut();
+    },
+
+    async startSecondFactor() {
+      // Un essai abandonné laisse un facteur non vérifié : on le retire avant d'en créer un nouveau.
+      const listed = await client.auth.mfa.listFactors();
+      if (listed.error) throw toStoreError(listed.error);
+      for (const factor of listed.data?.all ?? []) {
+        if (factor.factor_type === "totp" && factor.status !== "verified") {
+          await client.auth.mfa.unenroll({ factorId: factor.id });
+        }
+      }
+      const { data, error } = await client.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName: `Import-Export ${new Date().toISOString().slice(0, 10)}`,
+      });
+      if (error || !data) throw toStoreError(error ?? new Error("Activation impossible."));
+      return { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret };
+    },
+
+    async verifySecondFactor(code, factorId) {
+      const clean = code.replace(/\s/g, "");
+      if (!/^\d{6}$/.test(clean)) throw new StoreError("UNKNOWN", "Saisissez les 6 chiffres affichés par l’application.");
+      let id = factorId;
+      if (!id) {
+        const listed = await client.auth.mfa.listFactors();
+        if (listed.error) throw toStoreError(listed.error);
+        id = listed.data?.totp[0]?.id;
+        if (!id) throw new StoreError("UNKNOWN", "Aucune double authentification n’est activée sur ce compte.");
+      }
+      const { error } = await client.auth.mfa.challengeAndVerify({ factorId: id, code: clean });
+      if (error) throw new StoreError("UNKNOWN", "Code refusé : vérifiez l’heure du téléphone et saisissez le code affiché maintenant.");
+      const { data } = await client.auth.getUser();
+      return sessionFor(data.user ?? null);
     },
 
     async listOrders() {
