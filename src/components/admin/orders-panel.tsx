@@ -14,13 +14,25 @@ import {
 import { getPaymentMethod } from "@/lib/payment";
 import { whatsappLink } from "@/lib/store/defaults";
 import { useStore } from "@/lib/store-context";
+import type { DeliveryTracking } from "@/lib/delivery";
 import { adminInput, errorMessage, Feedback } from "./fields";
+import { CustomerNotify, DeliveryControls } from "./order-delivery";
 
 type Filter = "todo" | "all" | OrderStatus;
 
 const TODO: OrderStatus[] = ["pending_payment", "awaiting_confirmation", "paid", "preparing", "shipped"];
 
-function OrderCard({ order, onChanged }: { order: Order; onChanged: (order: Order) => void }) {
+function OrderCard({
+  order,
+  onChanged,
+  tracking,
+  onTracking,
+}: {
+  order: Order;
+  onChanged: (order: Order) => void;
+  tracking: DeliveryTracking | undefined;
+  onTracking: (tracking: DeliveryTracking | null) => void;
+}) {
   const { backend, refresh } = useStore();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -153,6 +165,16 @@ function OrderCard({ order, onChanged }: { order: Order; onChanged: (order: Orde
           <Feedback message={error} tone="error" />
         </div>
       ) : null}
+
+      <CustomerNotify order={order} />
+      <DeliveryControls
+        order={order}
+        tracking={tracking}
+        onTracking={onTracking}
+        onShipped={() => {
+          if (order.status !== "shipped") onChanged({ ...order, status: "shipped" });
+        }}
+      />
     </details>
   );
 }
@@ -160,6 +182,7 @@ function OrderCard({ order, onChanged }: { order: Order; onChanged: (order: Orde
 export function OrdersPanel() {
   const { backend } = useStore();
   const [orders, setOrders] = useState<Order[] | null>(null);
+  const [deliveries, setDeliveries] = useState<Record<string, DeliveryTracking>>({});
   const [filter, setFilter] = useState<Filter>("todo");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -168,7 +191,9 @@ export function OrdersPanel() {
     setLoading(true);
     setError(null);
     try {
-      setOrders(await backend().listOrders());
+      const store = backend();
+      setOrders(await store.listOrders());
+      setDeliveries(await store.listDeliveries().catch(() => ({})));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -236,6 +261,15 @@ export function OrdersPanel() {
           <OrderCard
             key={order.reference}
             order={order}
+            tracking={deliveries[order.reference]}
+            onTracking={(tracking) =>
+              setDeliveries((current) => {
+                const next = { ...current };
+                if (tracking) next[order.reference] = tracking;
+                else delete next[order.reference];
+                return next;
+              })
+            }
             onChanged={(updated) =>
               setOrders((current) =>
                 (current ?? []).map((item) => (item.reference === updated.reference ? updated : item)),

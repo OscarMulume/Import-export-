@@ -1,6 +1,7 @@
 import type { Product } from "../catalogue";
 import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
+import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
 import type { PaymentMethodId } from "../payment";
@@ -175,4 +176,16 @@ export interface StoreBackend {
   listChatMessages(threadId: string): Promise<ChatMessage[]>;
   replyChat(threadId: string, body: string): Promise<ChatMessage>;
   setChatStatus(threadId: string, status: ChatStatus): Promise<void>;
+
+  /** Suivi du colis. Équipe : confier à un livreur (renvoie le lien secret une seule fois), arrêter. */
+  startDelivery(reference: string, courierName: string): Promise<StartedDelivery>;
+  stopDelivery(reference: string): Promise<void>;
+  /** Équipe : état du suivi de chaque commande confiée, par référence. */
+  listDeliveries(): Promise<Record<string, DeliveryTracking>>;
+  /** Livreur (lien secret). */
+  courierView(token: string): Promise<CourierView | null>;
+  courierPing(token: string, position: Omit<DeliveryPosition, "at">): Promise<DeliveryTracking>;
+  courierFinish(token: string): Promise<DeliveryTracking>;
+  /** Client : référence + téléphone de la commande. */
+  trackDelivery(reference: string, phone: string): Promise<DeliveryTracking | null>;
 }

@@ -164,3 +164,41 @@ describe("achats fournisseur en démonstration locale", () => {
     ).rejects.toThrow(/fournisseur/);
   });
 });
+
+describe("suivi du colis en démonstration locale", () => {
+  it("confie au livreur, suit sa position puis efface tout à la remise", async () => {
+    const order = await store.placeOrder({
+      customer,
+      lines: [{ productId: "acc-001", quantity: 1 }],
+      paymentMethod: "cash",
+    });
+    const started = await store.startDelivery(order.reference, "Patrick");
+    expect(started.token).toMatch(/^[a-f0-9]{64}$/);
+    expect((await store.listOrders()).find((o) => o.reference === order.reference)?.status).toBe("shipped");
+
+    expect(await store.trackDelivery(order.reference, "0999999999")).toBeNull();
+    expect((await store.trackDelivery(order.reference, "0820000002"))?.position).toBeNull();
+
+    expect((await store.courierView(started.token))?.reference).toBe(order.reference);
+    await store.courierPing(started.token, { lat: -4.33, lng: 15.31, accuracy: 25 });
+    const seen = await store.trackDelivery(order.reference, "0820000002");
+    expect(seen?.position).toMatchObject({ lat: -4.33, lng: 15.31 });
+
+    const done = await store.courierFinish(started.token);
+    expect(done.status).toBe("done");
+    expect(done.position).toBeNull();
+    expect((await store.listOrders()).find((o) => o.reference === order.reference)?.status).toBe("delivered");
+    await expect(store.courierPing(started.token, { lat: -4.3, lng: 15.3, accuracy: 10 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("refuse de livrer une commande mobile money pas encore payée", async () => {
+    const order = await store.placeOrder({
+      customer,
+      lines: [{ productId: "acc-001", quantity: 1 }],
+      paymentMethod: "mpesa",
+    });
+    await expect(store.startDelivery(order.reference, "Patrick")).rejects.toThrow(/pas encore payée/);
+  });
+});

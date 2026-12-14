@@ -34,6 +34,7 @@ const NUMEROS = readFileSync(
   join(process.cwd(), "supabase/migrations/20261214000600_numeros_paiement_proprietaire.sql"),
   "utf8",
 );
+const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 
 /** Rejoue toutes les migrations dans l'ordre, comme un déploiement Supabase. */
@@ -45,6 +46,7 @@ async function migrateAll() {
   await db.exec(CHAT);
   await db.exec(NUMEROS);
   await db.exec(LIBERATION);
+  await db.exec(LIVRAISON);
 }
 
 const USERS = {
@@ -951,5 +953,114 @@ describe("chat client ↔ boutique (PostgreSQL)", () => {
     await db.exec(CHAT);
     const res = await db.query<{ n: number }>("select count(*)::int as n from public.ie_chat_threads");
     expect(res.rows[0].n).toBe(0);
+  });
+});
+
+describe("suivi du colis sur une carte (PostgreSQL)", () => {
+  type Started = { token: string; delivery: { status: string } };
+  type Tracked = { status: string; courierName: string; position: { lat: number; lng: number } | null } | null;
+
+  async function start(reference: string, who: "admin" | "helper" = "helper") {
+    return as(who, async () => {
+      const r = await db.query<{ s: Started }>("select public.ie_delivery_start($1, 'Jojo') as s", [reference]);
+      return r.rows[0].s;
+    });
+  }
+  async function track(reference: string, phone = customer.phone) {
+    return as("anon", async () => {
+      const r = await db.query<{ t: Tracked }>("select public.ie_track_delivery($1, $2) as t", [reference, phone]);
+      return r.rows[0].t;
+    });
+  }
+  async function ping(token: string, lat = -4.3217, lng = 15.3125) {
+    return as("anon", () => db.query("select public.ie_courier_ping($1, $2, $3, 12)", [token, lat, lng]));
+  }
+
+  it("le livreur partage sa position, le client la voit avec sa référence et son téléphone seulement", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(order.reference);
+    expect(started.token).toMatch(/^[a-f0-9]{64}$/);
+    const stored = await db.query<{ token_hash: string }>("select token_hash from public.ie_deliveries");
+    expect(stored.rows[0].token_hash).not.toBe(started.token);
+    const status = await db.query<{ status: string }>("select status from public.ie_orders where reference = $1", [
+      order.reference,
+    ]);
+    expect(status.rows[0].status).toBe("shipped");
+
+    expect((await track(order.reference))?.position).toBeNull();
+    await ping(started.token);
+    const seen = await track(order.reference);
+    expect(seen).toMatchObject({ status: "active", courierName: "Jojo", position: { lat: -4.3217, lng: 15.3125 } });
+    expect(await track(order.reference, "+243 899 999 999")).toBeNull();
+
+    const view = await as("anon", () =>
+      db.query<{ v: { reference: string; address: string } }>("select public.ie_courier_view($1) as v", [
+        started.token,
+      ]),
+    );
+    expect(view.rows[0].v.reference).toBe(order.reference);
+    const wrong = await as("anon", () =>
+      db.query<{ v: unknown }>("select public.ie_courier_view($1) as v", ["0".repeat(64)]),
+    );
+    expect(wrong.rows[0].v).toBeNull();
+  });
+
+  it("à la remise du colis, la commande est livrée et la position effacée", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(order.reference);
+    await ping(started.token);
+    await as("anon", () => db.query("select public.ie_courier_finish($1)", [started.token]));
+    const after = await track(order.reference);
+    expect(after).toMatchObject({ status: "done", position: null });
+    const raw = await db.query<{ last_lat: number | null }>("select last_lat from public.ie_deliveries");
+    expect(raw.rows[0].last_lat).toBeNull();
+    const status = await db.query<{ status: string }>("select status from public.ie_orders where reference = $1", [
+      order.reference,
+    ]);
+    expect(status.rows[0].status).toBe("delivered");
+    await expect(ping(started.token)).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it("refuse les inconnus, une commande mobile money non payée et une position impossible", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const unpaid = await placeOrder([{ productId: sac, quantity: 1 }], "mpesa");
+    await expect(start(unpaid.reference)).rejects.toThrow(/ORDER_NOT_PAID/);
+    for (const who of ["stranger", "unconfirmed"] as const) {
+      await expect(
+        as(who, () => db.query("select public.ie_delivery_start($1, 'Jojo')", [unpaid.reference])),
+      ).rejects.toThrow(/FORBIDDEN/);
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_delivery_start($1, 'Jojo')", [unpaid.reference])),
+    ).rejects.toThrow(/permission denied/);
+    await expect(as("anon", () => db.query("select * from public.ie_deliveries"))).rejects.toThrow(
+      /permission denied/,
+    );
+
+    const cash = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const started = await start(cash.reference);
+    await expect(ping(started.token, 120, 15)).rejects.toThrow(/INVALID_POSITION/);
+    await expect(as("admin", () => db.query("select token_hash from public.ie_deliveries"))).rejects.toThrow(
+      /permission denied/,
+    );
+  });
+
+  it("l'équipe peut relancer un lien (l'ancien ne marche plus) ou arrêter le suivi", async () => {
+    const sac = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: sac, quantity: 1 }], "cash");
+    const first = await start(order.reference);
+    const second = await start(order.reference);
+    await expect(ping(first.token)).rejects.toThrow(/NOT_FOUND/);
+    await ping(second.token);
+    await as("helper", () => db.query("select public.ie_delivery_stop($1)", [order.reference]));
+    expect(await track(order.reference)).toMatchObject({ status: "stopped", position: null });
+  });
+
+  it("la migration du suivi se rejoue sans erreur", async () => {
+    await db.exec(LIVRAISON);
+    const r = await db.query<{ n: number }>("select count(*)::int as n from public.ie_deliveries");
+    expect(r.rows[0].n).toBe(0);
   });
 });

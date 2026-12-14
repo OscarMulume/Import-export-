@@ -14,6 +14,7 @@ import {
 } from "@/lib/order";
 import { getMobileMoneyNumber, getPaymentMethod } from "@/lib/payment";
 import { useStore } from "@/lib/store-context";
+import { DeliveryTracker } from "./delivery-tracker";
 
 const STEPS: OrderStatus[] = ["pending_payment", "paid", "preparing", "shipped", "delivered"];
 
@@ -196,6 +197,10 @@ export function OrderLookup() {
           ) : null}
 
           {notice ? <p className="text-sm text-muted">{notice}</p> : null}
+
+          {result.status === "shipped" ? (
+            <DeliveryTracker reference={result.reference} phone={phone || result.customer.phone} />
+          ) : null}
 
           <Link href="/catalogue" className="btn btn-ghost">
             Retour au catalogue

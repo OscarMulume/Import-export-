@@ -1,0 +1,34 @@
+# Rapport — améliorations de la boutique Import-Export (14/12/2026)
+
+Branche : `amelioration/boutique-complete`, partie de l'audit (`amelioration/audit-admin-2026-12-14`) fusionné avec
+le chat (`feat/chat-boutique`). Rien n'est encore publié sur `main` ni appliqué sur la base en ligne : chaque
+migration attend l'accord d'Oscar.
+
+| Étape | Fichiers principaux | Tests | Commit | Tag | Poussé |
+|---|---|---|---|---|---|
+| 1. Fusion audit + chat | admin-app.tsx, chat-panel.tsx, boutique-sql.test.ts | 177 verts | ec75b11 | — | oui (branche) |
+| 2. Numéros mobile money réservés au propriétaire, stock libéré après 24 h sans paiement (réglable de 1 à 168 h) | migrations 600 et 700, stock-release.ts, backends, settings-panels.tsx | 181 verts | 52e411f | — | oui (branche) |
+| 3. Visuel de partage 1200 × 630 pour WhatsApp et Facebook | app/partage.png/route.tsx, layout.tsx, seo.ts | 182 verts | ae424b5 | — | oui (branche) |
+| 4. Suivi du colis sur une carte et messages au client | migration 800, delivery.ts, notify.ts, courier-app.tsx, delivery-tracker.tsx, delivery-map.tsx, admin/order-delivery.tsx | 194 verts, lint, typecheck, export statique | voir journal git | v0.7.0-suivi-colis (local) | oui (branche) ; tag : refusé par le proxy |
+
+## Ce que fait l'étape 4
+
+- **Livreur** : l'équipe confie une commande (payée, ou à payer à la livraison) à un livreur et lui envoie un lien
+  secret par WhatsApp. Sur `/livreur/`, le livreur choisit lui-même « Partager ma position » ; seule la dernière
+  position est gardée, au plus une fois toutes les 10 s, et elle est effacée à la remise ou à l'arrêt du suivi.
+- **Client** : sur la page Suivi (référence + téléphone), une carte OpenStreetMap montre la dernière position quand
+  le colis est en route. Carte gratuite, chargée seulement à ce moment, avec l'attribution obligatoire.
+- **Messages au client** : dans chaque commande, l'admin voit le message prêt pour l'étape en cours (reçue, paiement
+  reçu, en préparation, en route avec le lien de suivi, livrée, annulée) et l'envoie en un geste par WhatsApp ou SMS
+  depuis son téléphone, au seul numéro du client. Gratuit ; rien ne part tout seul.
+- Un envoi entièrement automatique demanderait un fournisseur payant (WhatsApp Business Platform de Meta, ou un
+  service SMS) : non fait, tarifs à vérifier avec Oscar avant tout choix.
+
+## Ce qui n'a pas pu être testé ici
+
+- La géolocalisation réelle d'un téléphone et l'affichage des tuiles OpenStreetMap (le navigateur de test n'ouvre
+  pas le site local) : la logique est testée (PostgreSQL via PGlite, mode démonstration), pas l'écran sur un vrai
+  téléphone.
+- Les tags ne peuvent pas être poussés depuis cet environnement (refus du proxy) : ils restent locaux.
+- `npm audit` signale 2 failles dans des outils de développement (cross-spawn, minimatch), déjà présentes avant
+  cette étape, sans effet sur le site publié.

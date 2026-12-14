@@ -5,6 +5,13 @@ import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import { isValidReleaseHours } from "../stock-release";
 import {
+  isValidPosition,
+  type CourierView,
+  type DeliveryStatus,
+  type DeliveryTracking,
+  type StartedDelivery,
+} from "../delivery";
+import {
   validateChatBody,
   validateChatStart,
   type ChatMessage,
@@ -405,6 +412,9 @@ export function toStoreError(error: unknown): StoreError {
     return new StoreError("INVALID_CUSTOMER", "Cette adresse e-mail n’est pas valide.");
   if (/INVALID_(NAME|PHONE|EMAIL|ADDRESS|NOTES)/.test(message))
     return new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+  if (message.includes("ORDER_NOT_PAID"))
+    return new StoreError("UNKNOWN", "Cette commande mobile money n’est pas encore payée : confirmez le paiement d’abord.");
+  if (message.includes("INVALID_POSITION")) return new StoreError("UNKNOWN", "Position du téléphone invalide.");
   if (message.includes("ORDER_NOT_UPDATABLE") || message.includes("ORDER_NOT_FOUND"))
     return new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
   if (message.includes("PURCHASE_LOCKED"))
@@ -414,12 +424,17 @@ export function toStoreError(error: unknown): StoreError {
   if (message.includes("EMPTY_PURCHASE")) return new StoreError("UNKNOWN", "Ajoutez au moins un article.");
   if (message.includes("PURCHASE_NOT_FOUND")) return new StoreError("NOT_FOUND", "Achat introuvable.");
   if (message.includes("OWNER_ONLY"))
-    return new StoreError("FORBIDDEN", "Seul le propriétaire de la boutique peut régler le paiement en ligne.");
+    return new StoreError(
+      "FORBIDDEN",
+      "Seul le propriétaire de la boutique peut changer les numéros de réception et le paiement en ligne.",
+    );
   if (message.includes("GATEWAY_REQUIRED"))
     return new StoreError("UNKNOWN", "Choisissez d’abord l’agrégateur de paiement.");
   if (message.includes("CANNOT_REMOVE_OWNER"))
     return new StoreError("UNKNOWN", "Le propriétaire ne peut pas être retiré de l’équipe.");
   if (message.includes("SUPPLIER_NOT_FOUND")) return new StoreError("NOT_FOUND", "Fournisseur introuvable.");
+  if (/\bNOT_FOUND\b/.test(message))
+    return new StoreError("NOT_FOUND", "Introuvable : la livraison est peut-être terminée ou le lien a changé.");
   if (message.includes("FORBIDDEN") || /permission denied|row-level security/i.test(message))
     return new StoreError("FORBIDDEN", "Accès réservé à l’administrateur de la boutique.");
   if (/Failed to fetch|NetworkError|network/i.test(message))
@@ -429,6 +444,27 @@ export function toStoreError(error: unknown): StoreError {
   if (message.includes("Email not confirmed"))
     return new StoreError("FORBIDDEN", "Confirmez d’abord votre adresse e-mail (lien reçu par e-mail).");
   return new StoreError("UNKNOWN", message || "Une erreur est survenue. Réessayez.");
+}
+
+function isDeliveryStatus(value: unknown): value is DeliveryStatus {
+  return value === "active" || value === "done" || value === "stopped";
+}
+
+export function mapDeliveryTracking(value: unknown): DeliveryTracking | null {
+  if (!isRecord(value) || !isDeliveryStatus(value.status)) return null;
+  const p = isRecord(value.position) ? value.position : null;
+  const lat = p ? Number(p.lat) : Number.NaN;
+  const lng = p ? Number(p.lng) : Number.NaN;
+  return {
+    status: value.status,
+    courierName: str(value.courierName),
+    startedAt: str(value.startedAt),
+    endedAt: value.endedAt ? str(value.endedAt) : null,
+    position:
+      p && isValidPosition(lat, lng)
+        ? { lat, lng, accuracy: Math.max(0, Number(p.accuracy) || 0), at: str(p.at) }
+        : null,
+  };
 }
 
 export function createSupabaseBackend(url: string, anonKey: string): StoreBackend {
@@ -847,6 +883,89 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async setChatStatus(threadId: string, status: ChatStatus) {
       await rpc<unknown>("ie_chat_set_status", { p_thread_id: threadId, p_status: status });
+    },
+
+    async startDelivery(reference: string, courierName: string): Promise<StartedDelivery> {
+      const data = await rpc<unknown>("ie_delivery_start", { p_reference: reference, p_courier_name: courierName });
+      const delivery = isRecord(data) ? mapDeliveryTracking(data.delivery) : null;
+      const token = isRecord(data) ? str(data.token) : "";
+      if (!delivery || !token) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return { token, delivery };
+    },
+
+    async stopDelivery(reference: string) {
+      await rpc<unknown>("ie_delivery_stop", { p_reference: reference });
+    },
+
+    async listDeliveries() {
+      const { data, error } = await client
+        .from("ie_deliveries")
+        .select("status, courier_name, started_at, ended_at, last_lat, last_lng, last_accuracy, last_at, ie_orders(reference)")
+        .limit(500);
+      // Table absente tant que la migration du suivi n'est pas appliquée : aucune livraison suivie.
+      if (error) return {};
+      const result: Record<string, DeliveryTracking> = {};
+      for (const row of (data ?? []) as Row[]) {
+        const order = isRecord(row.ie_orders) ? row.ie_orders : null;
+        const tracked = mapDeliveryTracking({
+          status: row.status,
+          courierName: row.courier_name,
+          startedAt: row.started_at,
+          endedAt: row.ended_at,
+          position:
+            row.last_lat === null || row.last_lat === undefined
+              ? null
+              : { lat: row.last_lat, lng: row.last_lng, accuracy: row.last_accuracy, at: row.last_at },
+        });
+        if (order && tracked) result[str(order.reference)] = tracked;
+      }
+      return result;
+    },
+
+    async courierView(token: string): Promise<CourierView | null> {
+      const data = await rpc<unknown>("ie_courier_view", { p_token: token });
+      if (!isRecord(data)) return null;
+      const delivery = mapDeliveryTracking(data.delivery);
+      if (!delivery) return null;
+      return {
+        reference: str(data.reference),
+        customerName: str(data.customerName),
+        customerPhone: str(data.customerPhone),
+        commune: str(data.commune),
+        address: str(data.address),
+        notes: data.notes ? str(data.notes) : null,
+        paymentMethod: str(data.paymentMethod),
+        orderStatus: str(data.orderStatus),
+        totals: { usd: num(data.totalUsd), cdf: num(data.totalCdf) },
+        delivery,
+      };
+    },
+
+    async courierPing(token: string, position) {
+      const data = await rpc<unknown>("ie_courier_ping", {
+        p_token: token,
+        p_lat: position.lat,
+        p_lng: position.lng,
+        p_accuracy: position.accuracy,
+      });
+      const tracked = mapDeliveryTracking(data);
+      if (!tracked) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return tracked;
+    },
+
+    async courierFinish(token: string) {
+      const tracked = mapDeliveryTracking(await rpc<unknown>("ie_courier_finish", { p_token: token }));
+      if (!tracked) throw new StoreError("UNKNOWN", "Réponse inattendue du serveur.");
+      return tracked;
+    },
+
+    async trackDelivery(reference: string, phone: string) {
+      try {
+        return mapDeliveryTracking(await rpc<unknown>("ie_track_delivery", { p_reference: reference, p_phone: phone }));
+      } catch {
+        // Fonction absente tant que la migration du suivi n'est pas appliquée.
+        return null;
+      }
     },
   };
 

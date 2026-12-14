@@ -39,6 +39,13 @@ import {
   type CustomerChat,
 } from "../chat";
 import { RELEASE_DEFAULT_HOURS, isExpiredUnpaid, releaseNote } from "../stock-release";
+import {
+  isValidPosition,
+  validateCourierName,
+  type CourierView,
+  type DeliveryTracking,
+  type StartedDelivery,
+} from "../delivery";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -60,8 +67,10 @@ export const LOCAL_PURCHASES_KEY = "ie.purchases.v1";
 export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
 export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
 export const LOCAL_CHAT_KEY = "ie.chat.v1";
+export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
 
 type LocalChatThread = ChatThread & { token: string };
+type LocalDelivery = DeliveryTracking & { reference: string; token: string };
 type LocalChat = { threads: LocalChatThread[]; messages: ChatMessage[] };
 
 /** En démonstration locale, la personne devant l'écran est le propriétaire. */
@@ -291,6 +300,36 @@ export function createLocalBackend(
       thread: publicThread(thread),
       messages: chat.messages.filter((m) => m.threadId === thread.id).slice(-200),
     };
+  }
+
+  function readDeliveries(): LocalDelivery[] {
+    try {
+      const raw = storage.getItem(LOCAL_DELIVERIES_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (d): d is LocalDelivery => isRecord(d) && typeof d.reference === "string" && typeof d.token === "string",
+        );
+      }
+    } catch {
+      // Sauvegarde illisible : aucune livraison suivie.
+    }
+    return [];
+  }
+
+  function writeDeliveries(list: LocalDelivery[]): void {
+    try {
+      storage.setItem(LOCAL_DELIVERIES_KEY, JSON.stringify(list.slice(-200)));
+    } catch {
+      throw new StoreError("UNKNOWN", "Le stockage du navigateur est plein ou indisponible.");
+    }
+  }
+
+  function tracking(delivery: LocalDelivery): DeliveryTracking {
+    const { reference: _r, token: _t, ...rest } = delivery;
+    void _r;
+    void _t;
+    return rest;
   }
 
   function newId(): string {
@@ -863,6 +902,115 @@ export function createLocalBackend(
       if (!thread) throw new StoreError("NOT_FOUND", "Discussion introuvable.");
       thread.status = status;
       writeChat(chat);
+    },
+
+    async startDelivery(reference: string, courierName: string): Promise<StartedDelivery> {
+      const nameError = validateCourierName(courierName);
+      if (nameError) throw new StoreError("UNKNOWN", nameError);
+      const orders = readOrders();
+      const index = findOrderIndex(orders, reference);
+      const order = orders[index];
+      if (!order || order.status === "cancelled" || order.status === "delivered") {
+        throw new StoreError("NOT_FOUND", "Cette commande est introuvable ou ne peut plus être modifiée.");
+      }
+      if (
+        order.paymentMethod !== "cash" &&
+        (order.status === "pending_payment" || order.status === "awaiting_confirmation")
+      ) {
+        throw new StoreError("UNKNOWN", "Cette commande mobile money n’est pas encore payée : confirmez le paiement d’abord.");
+      }
+      const token = Array.from({ length: 64 }, () => Math.floor(random() * 16).toString(16)).join("");
+      const delivery: LocalDelivery = {
+        reference: order.reference,
+        token,
+        status: "active",
+        courierName: courierName.trim(),
+        startedAt: now().toISOString(),
+        endedAt: null,
+        position: null,
+      };
+      writeDeliveries([...readDeliveries().filter((d) => d.reference !== order.reference), delivery]);
+      if (order.status !== "shipped") {
+        orders[index] = { ...order, status: "shipped" };
+        writeOrders(orders);
+      }
+      return { token, delivery: tracking(delivery) };
+    },
+
+    async stopDelivery(reference: string) {
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.reference === reference.trim().toUpperCase() && d.status === "active");
+      if (!delivery) return;
+      delivery.status = "stopped";
+      delivery.endedAt = now().toISOString();
+      delivery.position = null;
+      writeDeliveries(list);
+    },
+
+    async listDeliveries() {
+      const result: Record<string, DeliveryTracking> = {};
+      for (const delivery of readDeliveries()) result[delivery.reference] = tracking(delivery);
+      return result;
+    },
+
+    async courierView(token: string): Promise<CourierView | null> {
+      const delivery = readDeliveries().find((d) => d.token === token);
+      if (!delivery) return null;
+      const order = readOrders().find((o) => o.reference === delivery.reference);
+      if (!order) return null;
+      return {
+        reference: order.reference,
+        customerName: order.customer.name,
+        customerPhone: order.customer.phone,
+        commune: order.customer.commune,
+        address: order.customer.address,
+        notes: order.customer.notes ?? null,
+        paymentMethod: order.paymentMethod,
+        orderStatus: order.status,
+        totals: { usd: order.totals.usd, cdf: order.totals.cdf },
+        delivery: tracking(delivery),
+      };
+    },
+
+    async courierPing(token: string, position) {
+      if (!isValidPosition(position.lat, position.lng)) {
+        throw new StoreError("UNKNOWN", "Position du téléphone invalide.");
+      }
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.token === token);
+      if (!delivery || delivery.status !== "active") throw new StoreError("NOT_FOUND", "Cette livraison est terminée.");
+      delivery.position = {
+        lat: position.lat,
+        lng: position.lng,
+        accuracy: Math.max(0, position.accuracy || 0),
+        at: now().toISOString(),
+      };
+      writeDeliveries(list);
+      return tracking(delivery);
+    },
+
+    async courierFinish(token: string) {
+      const list = readDeliveries();
+      const delivery = list.find((d) => d.token === token && d.status === "active");
+      if (!delivery) throw new StoreError("NOT_FOUND", "Cette livraison est terminée.");
+      delivery.status = "done";
+      delivery.endedAt = now().toISOString();
+      delivery.position = null;
+      writeDeliveries(list);
+      const orders = readOrders();
+      const index = findOrderIndex(orders, delivery.reference);
+      if (orders[index]?.status === "shipped") {
+        orders[index] = { ...orders[index], status: "delivered" };
+        writeOrders(orders);
+      }
+      return tracking(delivery);
+    },
+
+    async trackDelivery(reference: string, phone: string) {
+      const order = readOrders().find((o) => o.reference === reference.trim().toUpperCase());
+      if (!order || phoneKey(order.customer.phone) !== phoneKey(phone) || phoneKey(phone).length < 8) return null;
+      const delivery = readDeliveries().find((d) => d.reference === order.reference);
+      return delivery ? tracking(delivery) : null;
     },
   };
 
