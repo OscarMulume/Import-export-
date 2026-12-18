@@ -147,6 +147,7 @@ Un code ne contient qu'une adresse publique (jamais de téléphone, de jeton ni 
 
 - **Commande** : page de confirmation et « Mon espace » ; le code ouvre le suivi (le téléphone reste demandé).
 - **Produit** : « Partager ce produit par code QR » sur chaque fiche.
+- **Site** : « Partager la boutique (code QR) » dans le pied de chaque page.
 - **Boutique** : administration, onglet Vitrine, code à imprimer (affiches, autocollants, sacs).
 - **Colis** : dans chaque commande de l'administration, code à coller sur le paquet.
 - **Livreur** : à la remise, il peut scanner le code que montre le client (lecteur QR du navigateur quand le
