@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ShareSiteQr } from "@/components/share-site-qr";
 import { navigation, site } from "@/lib/site";
 
 export function SiteFooter() {
@@ -32,6 +33,7 @@ export function SiteFooter() {
             <p className="text-muted">Adresse de contact à confirmer.</p>
           )}
           <p className="text-xs text-muted">Kinshasa, République démocratique du Congo.</p>
+          <ShareSiteQr />
         </div>
       </div>
 

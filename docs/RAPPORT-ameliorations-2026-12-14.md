@@ -13,6 +13,7 @@ migration attend l'accord d'Oscar.
 | 5. Mon espace client (sans compte) et double authentification de l’administration | last-order.ts, customer-space.tsx, app/compte, migration 900, second-factor.tsx, admin-app.tsx | 201 verts, lint, typecheck, export statique | voir journal git | v0.8.0-espace-client (local) | oui (branche) ; tag : refusé par le proxy |
 | 6. Mise en ligne : 5 migrations (500 à 900) appliquées sur Supabase après accord d’Oscar, fusion dans main (PR #3, b4e92e9), déploiement GitHub Pages réussi, page Mon espace vérifiée en ligne | rapport, README | 201 verts (inchangé) | voir journal git | — | oui (main) |
 | 7. Codes QR partout : commande (confirmation, Mon espace), produit, boutique (admin), colis (admin), vérification par le livreur | lib/qr.ts, qr-code.tsx, courier-scan.tsx, admin/parcel-qr.tsx, checkout-flow, customer-space, product-detail, showcase-panel, orders-panel, courier-app | 208 verts, lint, typecheck, export statique | voir journal git | v0.9.0-codes-qr (local) | oui ; tag : refusé par le proxy |
+| 8. Code QR public pour partager le site (pied de chaque page) et test de relecture des codes (boutique, produit, commande) | share-site-qr.tsx, site-footer.tsx, qr-scan.test.ts | 211 verts, lint, typecheck, export statique | voir journal git | — | oui (main) |
 
 ## Ce que fait l'étape 4
 
@@ -68,3 +69,9 @@ migration attend l'accord d'Oscar.
   (pas demandé ; demanderait l'accord des opérateurs).
 - Non testé ici : la lecture réelle par la caméra d'un téléphone (le lecteur QR du navigateur n'existe pas dans
   l'environnement de test) ; la logique de vérification et la saisie manuelle sont testées.
+
+## Ce que fait l'étape 8 (demande d'Oscar du 15/12/2026)
+
+- Un code QR « Partager la boutique » dans le pied de chaque page, téléchargeable ou partageable.
+- Un test fabrique les codes comme le site puis les relit avec un lecteur QR (jsQR, outil de test) : le code de la
+  boutique ouvre l'accueil, celui d'un produit ouvre sa fiche, celui d'une commande donne sa référence.
