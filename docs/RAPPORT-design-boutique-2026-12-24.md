@@ -78,6 +78,16 @@ Vérificateur `@verificateur` (AGENTS.md §6.10) : non disponible dans l'app Cla
 - Fichiers : `lib/order-watch.ts`, `lib/use-poll-while-visible.ts`, `order-lookup.tsx`, `customer-space.tsx`.
   Tests : 9 nouveaux (241 au total, 37 fichiers), lint et typecheck verts.
 
+## Étape 3 — panier et commande au même design (24/12, « continuer »)
+
+- Nouveau composant `PriceStack` : le montant en dollars en premier, les francs congolais dessous, chiffres alignés.
+  Utilisé pour chaque ligne du panier, le sous-total du panier, le total de la commande et l'écran de confirmation
+  (à la place de « Total USD » et « Total CDF » sur deux lignes séparées).
+- Titres du panier et de la commande sur l'échelle typographique (`text-title`, `text-section`).
+- Cibles tactiles du panier mises à 44 px (AGENTS.md §5) : boutons − et + (32 px avant), « Retirer » et « Vider le panier ».
+- Poids : page Panier 213,3 → 214,4 Ko gzip de JS/CSS.
+- Tests : 3 nouveaux (244 au total, 39 fichiers), lint et typecheck verts.
+
 ## Questions pour Oscar
 
 1. Publier la branche (fusion dans `main`, qui déclenche GitHub Pages) ?

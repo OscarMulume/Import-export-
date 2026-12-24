@@ -10,6 +10,7 @@ import { PaymentLogo } from "@/components/payment-logo";
 import { stockIssues } from "@/lib/cart";
 import { useCart } from "@/lib/cart-context";
 import { rememberLastOrder } from "@/lib/last-order";
+import { PriceStack } from "@/components/price-stack";
 import { addPrices, formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
   orderStatusLabel,
@@ -267,7 +268,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     return (
       <div className="card mt-6 max-w-2xl space-y-4 p-6" role="status">
         <span className="badge bg-success/15 text-success">Commande enregistrée</span>
-        <h2 className="text-2xl font-semibold tracking-tight">Merci, {order.customer.name}.</h2>
+        <h2 className="text-section">Merci, {order.customer.name}.</h2>
         <p className="text-sm text-muted">
           Référence : <strong className="font-mono text-foreground">{order.reference}</strong>. Gardez-la :
           elle sert au suivi, avec votre numéro de téléphone.
@@ -290,9 +291,9 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             </span>
             <span>{formatDualPrice(order.delivery)}</span>
           </div>
-          <div className="flex justify-between gap-2 border-t border-line pt-2 text-base font-semibold">
+          <div className="flex items-start justify-between gap-2 border-t border-line pt-2 text-base font-semibold">
             <span>Total</span>
-            <span>{formatDualPrice(order.totals)}</span>
+            <PriceStack price={order.totals} size="lg" />
           </div>
         </div>
 
@@ -412,7 +413,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         <fieldset className="card space-y-4 p-5">
           <legend className="sr-only">Vos coordonnées</legend>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">Vos coordonnées</h2>
+            <h2 className="text-title">Vos coordonnées</h2>
             <span className="badge bg-accent-soft text-accent">Sans compte</span>
           </div>
 
@@ -514,7 +515,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
 
         <fieldset id="paiement" tabIndex={-1} className="card space-y-4 p-5 focus:outline-none">
           <legend className="sr-only">Moyen de paiement</legend>
-          <h2 className="text-lg font-semibold">Paiement</h2>
+          <h2 className="text-title">Paiement</h2>
 
           {available.length === 0 ? (
             <p className="text-sm text-muted">
@@ -566,7 +567,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
       </div>
 
       <aside className="card h-fit space-y-3 p-5 lg:sticky lg:top-24">
-        <h2 className="text-lg font-semibold">Votre commande</h2>
+        <h2 className="text-title">Votre commande</h2>
         <ul className="space-y-2 text-sm">
           {resolved.map(({ product, quantity, lineTotal }) => (
             <li key={product.id} className="flex items-start justify-between gap-2">
@@ -589,13 +590,9 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="text-muted">Livraison</span>
             <span className="font-medium">{zone ? formatDualPrice(zone.fee) : "selon la commune"}</span>
           </div>
-          <div className="flex items-center justify-between border-t border-line pt-2">
-            <span className="font-semibold">Total USD</span>
-            <span className="font-semibold">{formatUsd(grandTotal.usd)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="font-semibold">Total CDF</span>
-            <span className="font-semibold">{formatCdf(grandTotal.cdf)}</span>
+          <div className="flex items-start justify-between gap-2 border-t border-line pt-2">
+            <span className="font-semibold">Total</span>
+            <PriceStack price={grandTotal} size="lg" />
           </div>
         </div>
 
