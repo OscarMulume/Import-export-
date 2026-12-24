@@ -6,7 +6,7 @@ import { AddToCartButton } from "@/components/add-to-cart-button";
 import { ProductVisual } from "@/components/product-visual";
 import { QrCode } from "@/components/qr-code";
 import { StockBadge } from "@/components/stock-badge";
-import { formatDualPrice } from "@/lib/money";
+import { formatCdf, formatUsd } from "@/lib/money";
 import { productLink } from "@/lib/qr";
 import { categories } from "@/lib/site";
 import { whatsappLink } from "@/lib/store/defaults";
@@ -60,46 +60,67 @@ export function ProductDetail() {
         <span>{product.name}</span>
       </nav>
 
-      <div className="mt-5 grid gap-8 md:grid-cols-2">
-        <div className="card overflow-hidden">
+      <div className="mt-5 grid gap-8 md:grid-cols-[1.1fr_0.9fr] lg:gap-12">
+        <div className="card overflow-hidden md:sticky md:top-24 md:self-start">
           <ProductVisual product={product} className="aspect-[4/3] w-full" priority />
         </div>
 
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            {product.demo ? (
-              <span className="badge bg-warning/10 text-warning">Prix de démonstration</span>
-            ) : null}
-            {category ? (
-              <span className="badge border border-line bg-surface-solid">{category.label}</span>
-            ) : null}
-            <StockBadge stock={product.stock} />
+        <div className="space-y-5">
+          <div className="space-y-3">
+            {category ? <p className="text-eyebrow">{category.label}</p> : null}
+            <h1 className="text-section">{product.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <StockBadge stock={product.stock} />
+              {product.demo ? (
+                <span className="badge bg-warning/10 text-warning">Prix de démonstration</span>
+              ) : null}
+            </div>
           </div>
 
-          <h1 className="text-3xl font-semibold tracking-tight">{product.name}</h1>
-          <p className="whitespace-pre-line text-base leading-relaxed text-muted">
-            {product.description}
-          </p>
-
-          <div className="card p-4">
+          <div className="card p-5">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted">Prix</p>
-            <p className="mt-1 text-2xl font-semibold">{formatDualPrice(product.price)}</p>
-            <p className="mt-1 text-xs text-muted">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <p className="text-price text-3xl">{formatUsd(product.price.usd)}</p>
+              <p className="text-price text-lg font-medium text-muted">{formatCdf(product.price.cdf)}</p>
+            </div>
+            <p className="mt-2 text-sm text-muted">
               Frais de livraison selon votre commune, affichés avant de commander.
+            </p>
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <AddToCartButton
+                productId={product.id}
+                stock={product.stock}
+                className="btn btn-primary w-full sm:w-auto"
+              />
+              {question ? (
+                <a href={question} className="btn btn-ghost w-full sm:w-auto" rel="noopener noreferrer">
+                  Poser une question sur WhatsApp
+                </a>
+              ) : null}
+            </div>
+          </div>
+
+          <div>
+            <h2 className="text-title">Description</h2>
+            <p className="mt-2 max-w-prose whitespace-pre-line text-base leading-relaxed text-muted">
+              {product.description}
             </p>
           </div>
 
-          <AddToCartButton
-            productId={product.id}
-            stock={product.stock}
-            className="btn btn-primary w-full md:w-auto"
-          />
-
-          {question ? (
-            <a href={question} className="btn btn-ghost w-full md:w-auto" rel="noopener noreferrer">
-              Poser une question sur WhatsApp
-            </a>
-          ) : null}
+          <dl className="grid gap-3 rounded-2xl border border-line p-4 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="font-semibold">Paiement</dt>
+              <dd className="mt-0.5 text-muted">Mobile money ou à la livraison, selon les moyens activés.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">Livraison</dt>
+              <dd className="mt-0.5 text-muted">Dans les communes de Kinshasa, frais affichés avant de commander.</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">Suivi</dt>
+              <dd className="mt-0.5 text-muted">Avec la référence de commande et votre téléphone, sans compte.</dd>
+            </div>
+          </dl>
 
           {base ? (
             <details className="rounded-2xl border border-line p-4 text-sm">

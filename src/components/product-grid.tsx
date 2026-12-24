@@ -8,7 +8,7 @@ function Skeleton() {
   return (
     <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden="true">
       {Array.from({ length: 6 }, (_, index) => (
-        <div key={index} className="card h-80 animate-pulse bg-surface-alt" />
+        <div key={index} className="card h-[27rem] animate-pulse bg-surface-alt" />
       ))}
     </div>
   );

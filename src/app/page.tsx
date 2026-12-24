@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { FeaturedExploded } from "@/components/featured-exploded";
 import { ProductGrid } from "@/components/product-grid";
 import { PromoCarousel } from "@/components/promo-carousel";
 import { categories, site } from "@/lib/site";
@@ -29,8 +30,8 @@ export default function Home() {
       <section className="container-page pt-10 pb-6 md:pt-16">
         <div className="grid items-center gap-10 md:grid-cols-[1.15fr_0.85fr]">
           <div className="animate-fade-up space-y-6">
-            <span className="badge bg-accent-soft text-accent">Import direct de Chine</span>
-            <h1 className="text-4xl font-semibold leading-[1.08] tracking-tight md:text-6xl">
+            <p className="text-eyebrow">Import direct de Chine · Kinshasa</p>
+            <h1 className="text-display">
               Des produits choisis, des prix en dollars et en francs congolais.
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-muted md:text-lg">
@@ -82,12 +83,14 @@ export default function Home() {
         </div>
       </section>
 
+      <FeaturedExploded />
+
       <PromoCarousel />
 
       <section aria-labelledby="categories-titre" className="container-page py-10">
         <div className="flex items-end justify-between gap-4">
           <div>
-            <h2 id="categories-titre" className="text-2xl font-semibold tracking-tight md:text-3xl">
+            <h2 id="categories-titre" className="text-section">
               Nos rayons
             </h2>
             <p className="mt-1 text-sm text-muted">Vêtements, accessoires, électronique et autres articles.</p>
@@ -119,7 +122,7 @@ export default function Home() {
       </section>
 
       <section aria-labelledby="nouveautes-titre" className="container-page py-10">
-        <h2 id="nouveautes-titre" className="text-2xl font-semibold tracking-tight md:text-3xl">
+        <h2 id="nouveautes-titre" className="text-section">
           En ce moment
         </h2>
         <div className="mt-6">
@@ -128,12 +131,12 @@ export default function Home() {
       </section>
 
       <section id="comment-ca-marche" className="container-page py-10">
-        <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">Comment ça marche</h2>
+        <h2 className="text-section">Comment ça marche</h2>
         <div className="mt-6 grid gap-4 md:grid-cols-3">
           {steps.map((step, index) => (
             <div key={step.title} className="card p-5">
               <span className="badge bg-accent-soft text-accent">Étape {index + 1}</span>
-              <h3 className="mt-3 font-semibold">{step.title}</h3>
+              <h3 className="text-title mt-3">{step.title}</h3>
               <p className="mt-1 text-sm leading-relaxed text-muted">{step.description}</p>
             </div>
           ))}
@@ -144,7 +147,7 @@ export default function Home() {
         <div className="glass rounded-3xl p-6 md:p-8">
           <div className="grid gap-6 md:grid-cols-[1fr_auto] md:items-center">
             <div>
-              <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
+              <h2 className="text-section">
                 Mobile money ou paiement à la livraison
               </h2>
               <p className="mt-1 max-w-2xl text-sm text-muted">

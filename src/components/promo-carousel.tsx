@@ -43,7 +43,7 @@ export function PromoCarousel() {
       onBlur={() => setPaused(false)}
     >
       <div className="mb-3 flex items-end justify-between gap-3">
-        <h2 id="meilleurs-titre" className="text-2xl font-semibold tracking-tight md:text-3xl">
+        <h2 id="meilleurs-titre" className="text-section">
           Meilleurs produits
         </h2>
         {slides.length > 1 ? (
@@ -91,7 +91,7 @@ export function PromoCarousel() {
                 {slide.subtitle ? <p className="text-sm leading-relaxed text-muted">{slide.subtitle}</p> : null}
                 {product ? (
                   <>
-                    <p className="text-lg font-semibold">
+                    <p className="text-price text-xl">
                       {formatUsd(product.price.usd)}
                       <span className="ml-2 text-sm font-normal text-muted">{formatCdf(product.price.cdf)}</span>
                     </p>

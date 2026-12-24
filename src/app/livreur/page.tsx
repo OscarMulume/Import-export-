@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export default function LivreurPage() {
   return (
     <section className="container-page py-10">
-      <h1 className="text-3xl font-semibold tracking-tight">Livraison</h1>
+      <h1 className="text-section">Livraison</h1>
       <p className="mt-2 mb-6 max-w-2xl text-sm text-muted">
         Page réservée au livreur, ouverte depuis le lien envoyé par la boutique.
       </p>

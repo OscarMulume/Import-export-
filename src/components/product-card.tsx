@@ -3,33 +3,41 @@ import { AddToCartButton } from "@/components/add-to-cart-button";
 import { ProductVisual } from "@/components/product-visual";
 import { StockBadge } from "@/components/stock-badge";
 import type { Product } from "@/lib/catalogue";
-import { formatDualPrice } from "@/lib/money";
+import { formatCdf, formatUsd } from "@/lib/money";
+import { categories } from "@/lib/site";
 
 export function productHref(product: Pick<Product, "slug">): string {
   return `/produit?slug=${encodeURIComponent(product.slug)}`;
 }
 
 export function ProductCard({ product }: { product: Product }) {
+  const category = categories.find((item) => item.slug === product.category);
   return (
-    <article className="card card-hover flex flex-col overflow-hidden">
-      <Link href={productHref(product)} tabIndex={-1} aria-hidden="true">
-        <ProductVisual product={product} className="h-44" />
+    <article className="card card-hover group flex flex-col overflow-hidden">
+      <Link href={productHref(product)} tabIndex={-1} aria-hidden="true" className="relative block">
+        <ProductVisual product={product} className="aspect-[4/3] w-full" />
+        {product.demo ? (
+          <span className="badge absolute left-3 top-3 bg-surface-solid/90 text-warning shadow-sm">Prix démo</span>
+        ) : null}
       </Link>
-      <div className="flex flex-1 flex-col gap-2 p-4">
-        <div className="flex items-start justify-between gap-2">
-          <Link href={productHref(product)} className="font-semibold leading-snug hover:underline">
+      <div className="flex flex-1 flex-col gap-1.5 p-4">
+        {category ? <p className="text-eyebrow">{category.label}</p> : null}
+        <h3 className="text-title line-clamp-2">
+          <Link href={productHref(product)} className="hover:underline">
             {product.name}
           </Link>
-          {product.demo ? (
-            <span className="badge shrink-0 bg-warning/10 text-warning">Prix démo</span>
-          ) : null}
-        </div>
-        <p className="line-clamp-2 text-sm text-muted">{product.description}</p>
-        <div className="mt-auto flex items-center justify-between gap-2 pt-2">
-          <p className="text-base font-semibold">{formatDualPrice(product.price)}</p>
+        </h3>
+        <p className="line-clamp-2 text-sm leading-relaxed text-muted">{product.description}</p>
+        <div className="mt-auto flex items-end justify-between gap-2 pt-3">
+          <div>
+            <p className="text-price text-xl leading-tight">{formatUsd(product.price.usd)}</p>
+            <p className="text-price text-sm font-medium text-muted">{formatCdf(product.price.cdf)}</p>
+          </div>
           <StockBadge stock={product.stock} />
         </div>
-        <AddToCartButton productId={product.id} stock={product.stock} />
+        <div className="pt-2">
+          <AddToCartButton productId={product.id} stock={product.stock} />
+        </div>
       </div>
     </article>
   );
