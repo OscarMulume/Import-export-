@@ -34,6 +34,7 @@ import { OnlinePaymentPanel } from "./online-payment-panel";
 import { whatsappLink } from "@/lib/store/defaults";
 import { zoneForCommune } from "@/lib/store/kinshasa";
 import { useStore } from "@/lib/store-context";
+import { useOnline } from "@/lib/use-online";
 
 const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "commune", "address", "email", "notes"];
 
@@ -144,6 +145,9 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   const [method, setMethod] = useState<PaymentMethodId | null>(null);
   const [methodError, setMethodError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const connected = useOnline();
+  // En démonstration locale la commande reste dans le navigateur ; en vrai, il faut le réseau pour l’envoyer.
+  const waitingForNetwork = mode === "supabase" && !connected;
   const [order, setOrder] = useState<Order | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
@@ -605,10 +609,15 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         <button
           type="submit"
           className="btn btn-primary w-full"
-          disabled={submitting || available.length === 0 || issues.length > 0}
+          disabled={submitting || waitingForNetwork || available.length === 0 || issues.length > 0}
         >
-          {submitting ? "Enregistrement…" : "Valider la commande"}
+          {submitting ? "Enregistrement…" : waitingForNetwork ? "En attente du réseau…" : "Valider la commande"}
         </button>
+        {waitingForNetwork ? (
+          <p className="text-xs text-warning" role="status">
+            Pas de connexion : vos informations restent sur cette page, la commande pourra être validée dès le retour du réseau.
+          </p>
+        ) : null}
         <p className="text-xs text-muted">
           Rien n’est débité en validant : vous payez ensuite par le moyen choisi.
         </p>

@@ -88,6 +88,26 @@ Vérificateur `@verificateur` (AGENTS.md §6.10) : non disponible dans l'app Cla
 - Poids : page Panier 213,3 → 214,4 Ko gzip de JS/CSS.
 - Tests : 3 nouveaux (244 au total, 39 fichiers), lint et typecheck verts.
 
+## Étape 4 — catalogue hors ligne (24/12, choix d'Oscar « Catalogue hors ligne »)
+
+- Les données du catalogue étaient déjà gardées dans le navigateur (`ie.cache.v1`) ; il manquait les pages elles-mêmes et
+  les photos. Nouveau service worker `public/sw.js`, installé après le premier chargement, seulement sur le site publié :
+  - pages : réseau d'abord, copie gardée si le réseau ne répond pas ; l'accueil, le catalogue, la fiche produit, le panier,
+    le suivi, Mon espace et l'aide sont gardés dès l'installation (environ 40 Ko, une seule fois) ; une fiche produit
+    jamais ouverte s'affiche quand même, car elle lit le catalogue gardé ;
+  - fichiers `/_next/static/` (nom unique par version) : copie gardée d'abord ;
+  - photos du stockage public Supabase : copie gardée et mise à jour en arrière-plan, 40 photos au plus ;
+  - jamais gardé : administration, page du livreur, appels à la base (rest, auth, functions), envois (POST), fichier d'état.
+- Bandeau « Pas de connexion » en haut du site quand le téléphone perd le réseau.
+- Commande : sans réseau (boutique branchée sur Supabase), le bouton devient « En attente du réseau… » et les
+  informations saisies restent sur la page ; rien n'est perdu ni annoncé comme envoyé.
+- Une nouvelle version du site remplace l'ancienne copie dès que le client est en ligne (pages réseau d'abord ;
+  anciennes copies effacées quand la version du service worker change).
+- Poids : +0,3 Ko gzip au premier chargement de l'accueil (216,1 Ko au total), `sw.js` téléchargé ensuite (≈ 2 Ko).
+- Non testé ici : le fonctionnement réel dans un téléphone sans réseau (pas de navigateur dans cet environnement).
+  Les règles du service worker sont testées dans Node (7 tests), le bandeau dans jsdom.
+- Tests : 8 nouveaux (252 au total, 41 fichiers), lint et typecheck verts.
+
 ## Questions pour Oscar
 
 1. Publier la branche (fusion dans `main`, qui déclenche GitHub Pages) ?
