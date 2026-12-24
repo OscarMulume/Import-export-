@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { phoneForOrder, readLastOrder } from "@/lib/last-order";
 import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
@@ -12,7 +12,9 @@ import {
   type Order,
   type OrderStatus,
 } from "@/lib/order";
+import { isFinal, statusChangeMessage, titleWithBadge, WATCH_INTERVAL_MS } from "@/lib/order-watch";
 import { getMobileMoneyNumber, getPaymentMethod } from "@/lib/payment";
+import { usePollWhileVisible } from "@/lib/use-poll-while-visible";
 import { useStore } from "@/lib/store-context";
 import { DeliveryTracker } from "./delivery-tracker";
 
@@ -36,6 +38,8 @@ export function OrderLookup() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [change, setChange] = useState<string | null>(null);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
 
   useEffect(() => {
     const fromLink = searchParams.get("ref");
@@ -53,6 +57,27 @@ export function OrderLookup() {
     });
   }, [searchParams]);
 
+  // Tant que la page est ouverte, l'état de la commande se relit tout seul (toutes les minutes).
+  const watchPhone = phone || result?.customer.phone || "";
+  const refreshResult = useCallback(async () => {
+    if (!result) return;
+    try {
+      const next = await backend().trackOrder(result.reference, watchPhone);
+      if (!next) return;
+      setCheckedAt(new Date());
+      const message = statusChangeMessage(result, next);
+      if (message) setChange(message);
+      setResult(next);
+    } catch {
+      // Réseau coupé : on garde l'état affiché et on réessaie à la prochaine minute.
+    }
+  }, [backend, result, watchPhone]);
+  usePollWhileVisible(refreshResult, WATCH_INTERVAL_MS, Boolean(result) && !isFinal(result?.status ?? "delivered"));
+
+  useEffect(() => {
+    document.title = titleWithBadge(document.title, Boolean(change));
+  }, [change]);
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (loading) return;
@@ -62,6 +87,8 @@ export function OrderLookup() {
     try {
       setResult(await backend().trackOrder(reference, phone));
       setSearched(true);
+      setChange(null);
+      setCheckedAt(new Date());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Recherche impossible. Réessayez.");
     } finally {
@@ -139,6 +166,15 @@ export function OrderLookup() {
         </div>
       ) : null}
 
+      {change ? (
+        <div className="flex items-start justify-between gap-3 rounded-2xl border border-accent bg-accent-soft p-4 text-sm" role="alert">
+          <p className="font-medium">{change}</p>
+          <button type="button" className="btn btn-ghost btn-compact shrink-0" onClick={() => setChange(null)}>
+            Vu
+          </button>
+        </div>
+      ) : null}
+
       {result ? (
         <div className="card space-y-4 p-5" role="status">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -150,6 +186,13 @@ export function OrderLookup() {
           </div>
 
           <p className="text-xs text-muted">Passée le {formatOrderDate(result.createdAt)}</p>
+          {!isFinal(result.status) ? (
+            <p className="text-xs text-muted">
+              Gardez cette page ouverte : elle se met à jour toute seule et vous prévient ici quand la commande change
+              d’étape.
+              {checkedAt ? ` Dernière vérification à ${checkedAt.toLocaleTimeString("fr-CD", { hour: "2-digit", minute: "2-digit" })}.` : ""}
+            </p>
+          ) : null}
 
           {result.status !== "cancelled" ? (
             <ol className="grid grid-cols-5 gap-1 text-[11px]" aria-label="Étapes de la commande">

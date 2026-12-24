@@ -65,10 +65,24 @@ Vérificateur `@verificateur` (AGENTS.md §6.10) : non disponible dans l'app Cla
   transformation d'images de Supabase (offre payante), soit enregistrer deux fichiers par photo. Les photos déjà
   en ligne restent en JPEG ; elles passent en WebP quand on les renvoie.
 
+## Étape 2 — le client est prévenu quand sa commande change d'étape (24/12, « continuer tout en faisant les push »)
+
+- **Suivi de commande** et **Mon espace** relisent l'état des commandes en cours toutes les minutes, seulement tant que
+  la page est ouverte et visible et que le téléphone est en ligne ; tout de suite au retour sur l'onglet ou du réseau.
+  Rien ne tourne quand le client ne regarde pas, et une commande livrée ou annulée n'est plus relue.
+- Quand l'étape change, un bandeau apparaît dans la page (« Commande … : votre colis est en route… ») et l'onglet
+  affiche « (1) » jusqu'à ce que le client appuie sur « Vu ». L'heure de la dernière vérification est affichée.
+- Aucune migration, aucun service payant. Ce n'est pas une notification sur le téléphone quand la page est fermée :
+  il faudrait un service worker et des notifications « push » envoyées par la boutique (fonction Edge Supabase et clés
+  VAPID), à décider avec Oscar. Les messages WhatsApp/SMS prêts pour l'équipe (`lib/notify.ts`) restent en place.
+- Fichiers : `lib/order-watch.ts`, `lib/use-poll-while-visible.ts`, `order-lookup.tsx`, `customer-space.tsx`.
+  Tests : 9 nouveaux (240 au total, 37 fichiers), lint et typecheck verts.
+
 ## Questions pour Oscar
 
 1. Publier la branche (fusion dans `main`, qui déclenche GitHub Pages) ?
 2. Pour les photos à deux tailles : garder une seule taille, ou enregistrer une petite copie en plus ?
+3. Voulez-vous des notifications sur le téléphone même page fermée (push web, gratuit mais avec une fonction Edge à mettre en ligne) ?
 
 ## Arrêts
 

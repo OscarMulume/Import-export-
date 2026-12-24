@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MY_ORDERS_KEY, OPEN_SHOP_CHAT_EVENT, readMyOrders, rememberLastOrder } from "@/lib/last-order";
 import { createLocalBackend } from "@/lib/store/local-backend";
@@ -54,5 +54,31 @@ describe("Mon espace (sans compte)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Effacer cette liste/ }));
     expect(window.localStorage.getItem(MY_ORDERS_KEY)).toBeNull();
     expect(screen.queryByText(order.reference)).toBeNull();
+  });
+
+  it("prévient dans la page quand une commande en cours change d'étape", async () => {
+    const store = createLocalBackend(window.localStorage);
+    const order = await store.placeOrder({
+      customer: { name: "Client Démo", phone: "+243 820 000 002", commune: "Limete", address: "Avenue 5, Limete" },
+      lines: [{ productId: "acc-001", quantity: 1 }],
+      paymentMethod: "cash",
+    });
+    rememberLastOrder(order.reference, order.customer.phone);
+
+    render(
+      <StoreProvider>
+        <CustomerSpace />
+      </StoreProvider>,
+    );
+    expect(await screen.findByText(order.reference)).toBeTruthy();
+    expect(await screen.findByText(/se mettent à jour toutes seules/)).toBeTruthy();
+
+    await store.setOrderStatus(order.reference, "preparing");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(await screen.findByText(`Commande ${order.reference} : nouvelle étape, « En préparation ».`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Vu" }));
+    expect(screen.queryByText(/nouvelle étape/)).toBeNull();
   });
 });

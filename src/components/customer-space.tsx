@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { forgetMyOrders, OPEN_SHOP_CHAT_EVENT, readMyOrders, type MyOrder } from "@/lib/last-order";
 import { QrCode } from "@/components/qr-code";
 import { formatDualPrice } from "@/lib/money";
 import { trackingLink } from "@/lib/notify";
+import { isFinal, statusChangeMessage, WATCH_INTERVAL_MS } from "@/lib/order-watch";
+import { usePollWhileVisible } from "@/lib/use-poll-while-visible";
 import { useSiteBase } from "@/lib/use-site-base";
 import { formatOrderDate, orderStatusLabel, orderStatusTone, type Order } from "@/lib/order";
 import { useStore } from "@/lib/store-context";
@@ -19,6 +21,8 @@ type Row = { saved: MyOrder; order: Order | null; failed: boolean };
 export function CustomerSpace() {
   const { backend } = useStore();
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [changes, setChanges] = useState<string[]>([]);
+  const previous = useRef<Row[] | null>(null);
   const base = useSiteBase();
 
   const load = useCallback(async () => {
@@ -31,12 +35,24 @@ export function CustomerSpace() {
         result.push({ saved: item, order: null, failed: true });
       }
     }
+    const before = previous.current;
+    if (before) {
+      const news = result
+        .map((row) => statusChangeMessage(before.find((old) => old.saved.reference === row.saved.reference)?.order ?? null, row.order))
+        .filter((message): message is string => Boolean(message));
+      if (news.length > 0) setChanges((current) => [...news, ...current].slice(0, 5));
+    }
+    previous.current = result;
     setRows(result);
   }, [backend]);
 
   useEffect(() => {
     queueMicrotask(() => void load());
   }, [load]);
+
+  // Les commandes en cours se relisent toutes seules tant que la page est ouverte.
+  const ongoing = (rows ?? []).some((row) => row.order && !isFinal(row.order.status));
+  usePollWhileVisible(load, WATCH_INTERVAL_MS, ongoing);
 
   function forget() {
     if (!window.confirm("Effacer la liste de vos commandes de cet appareil ? La boutique garde vos commandes.")) return;
@@ -55,6 +71,25 @@ export function CustomerSpace() {
             Actualiser
           </button>
         </div>
+
+        {changes.length > 0 ? (
+          <div className="space-y-1 rounded-2xl border border-accent bg-accent-soft p-4 text-sm" role="alert">
+            {changes.map((message) => (
+              <p key={message} className="font-medium">
+                {message}
+              </p>
+            ))}
+            <button type="button" className="btn btn-ghost btn-compact mt-1" onClick={() => setChanges([])}>
+              Vu
+            </button>
+          </div>
+        ) : null}
+
+        {ongoing ? (
+          <p className="text-xs text-muted">
+            Les commandes en cours se mettent à jour toutes seules tant que cette page est ouverte.
+          </p>
+        ) : null}
 
         {rows === null ? <p className="text-sm text-muted">Chargement…</p> : null}
         {rows && rows.length === 0 ? (
