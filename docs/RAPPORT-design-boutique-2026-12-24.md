@@ -76,7 +76,7 @@ Vérificateur `@verificateur` (AGENTS.md §6.10) : non disponible dans l'app Cla
   il faudrait un service worker et des notifications « push » envoyées par la boutique (fonction Edge Supabase et clés
   VAPID), à décider avec Oscar. Les messages WhatsApp/SMS prêts pour l'équipe (`lib/notify.ts`) restent en place.
 - Fichiers : `lib/order-watch.ts`, `lib/use-poll-while-visible.ts`, `order-lookup.tsx`, `customer-space.tsx`.
-  Tests : 9 nouveaux (240 au total, 37 fichiers), lint et typecheck verts.
+  Tests : 9 nouveaux (241 au total, 37 fichiers), lint et typecheck verts.
 
 ## Questions pour Oscar
 
