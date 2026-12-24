@@ -54,7 +54,7 @@ lue le 24/12 dans la liste des migrations en ligne). Rien à faire.
 
 | Étape | Fichiers | Tests | Commit | Tag | Poussé |
 |---|---|---|---|---|---|
-| Design, photos WebP, vue éclatée 3D | `globals.css`, `page.tsx` et les 9 pages, `product-card.tsx`, `product-detail.tsx`, `product-visual.tsx`, `product-grid.tsx`, `promo-carousel.tsx`, `featured-exploded.tsx`, `lib/image.ts`, `lib/motion.ts`, `lib/promo.ts` | lint, typecheck, 232 tests (35 fichiers) verts, dont 21 nouveaux | voir `git log` | `design-boutique-2026-12-24` | oui (branche) |
+| Design, photos WebP, vue éclatée 3D | `globals.css`, `page.tsx` et les 9 pages, `product-card.tsx`, `product-detail.tsx`, `product-visual.tsx`, `product-grid.tsx`, `promo-carousel.tsx`, `featured-exploded.tsx`, `lib/image.ts`, `lib/motion.ts`, `lib/promo.ts` | lint, typecheck, 232 tests (35 fichiers) verts, dont 21 nouveaux | voir `git log` | `design-boutique-2026-12-24` (local : le proxy refuse les tags, comme le 14/12) | branche oui, tag non |
 
 Vérificateur `@verificateur` (AGENTS.md §6.10) : non disponible dans l'app Claude ; relecture faite à la main.
 
