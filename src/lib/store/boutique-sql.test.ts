@@ -36,6 +36,7 @@ const NUMEROS = readFileSync(
 );
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
 const DOUBLE_AUTH = readFileSync(
   join(process.cwd(), "supabase/migrations/20261214000900_double_authentification.sql"),
   "utf8",
@@ -52,6 +53,7 @@ async function migrateAll() {
   await db.exec(LIBERATION);
   await db.exec(LIVRAISON);
   await db.exec(DOUBLE_AUTH);
+  await db.exec(VARIANTES);
 }
 
 const USERS = {
@@ -133,7 +135,7 @@ const customer = {
   address: "Avenue de test 12, Gombe",
 };
 
-async function placeOrder(items: { productId: string; quantity: number }[], method = "cash", who = customer) {
+async function placeOrder(items: { productId: string; quantity: number; variantId?: string }[], method = "cash", who = customer) {
   return as("anon", async () => {
     const res = await db.query<{ order: OrderJson }>(
       "select public.ie_place_order($1::jsonb, $2::jsonb, $3) as order",
@@ -176,6 +178,7 @@ beforeEach(async () => {
     delete from public.ie_suppliers;
     update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
+    delete from public.ie_product_variants;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
   `);
@@ -1104,3 +1107,117 @@ describe("double authentification de l'administration (PostgreSQL)", () => {
     expect(await isAdminWith("aal1")).toBe(true);
   });
 });
+
+describe("variantes de produit : taille et couleur (PostgreSQL)", () => {
+  async function addVariant(slug: string, label: string, stock: number, extra: { size?: string; color?: string } = {}) {
+    const product = await productId(slug);
+    const variant = await as("admin", async () => {
+      const res = await db.query<{ v: { id: string } }>(
+        "select public.ie_save_variant($1, null, $2, $3, $4) as v",
+        [product, label, extra.size ?? null, extra.color ?? null],
+      );
+      return res.rows[0].v;
+    });
+    if (stock) {
+      await as("admin", () => db.query("select public.ie_adjust_variant_stock($1, $2, 'restock')", [variant.id, stock]));
+    }
+    return variant.id;
+  }
+
+  async function variantStock(id: string): Promise<number> {
+    const res = await db.query<{ stock: number }>("select stock from public.ie_product_variants where id = $1", [id]);
+    return res.rows[0].stock;
+  }
+
+  it("le stock du produit devient la somme de ses variantes", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M · Noir", 3, { size: "M", color: "Noir" });
+    await addVariant("t-shirt-coton-unisexe", "L · Blanc", 2);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(5);
+    expect(await variantStock(m)).toBe(3);
+  });
+
+  it("une commande exige la variante, décrémente son stock et garde son nom sur la ligne", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M · Noir", 3);
+    await addVariant("t-shirt-coton-unisexe", "L · Blanc", 2);
+    const id = await productId("t-shirt-coton-unisexe");
+
+    await expect(placeOrder([{ productId: id, quantity: 1 }])).rejects.toThrow(/VARIANT_REQUIRED/);
+    await expect(placeOrder([{ productId: id, quantity: 4, variantId: m }])).rejects.toThrow(/OUT_OF_STOCK:T-shirt coton unisexe — M · Noir/);
+
+    const order = await placeOrder([{ productId: id, quantity: 2, variantId: m }]);
+    expect(order.items[0].name).toBe("T-shirt coton unisexe — M · Noir");
+    expect(await variantStock(m)).toBe(1);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(3);
+  });
+
+  it("refuse une variante d'un autre produit ou désactivée", async () => {
+    const autre = await addVariant("robe-ete-legere", "S", 5);
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 5);
+    const id = await productId("t-shirt-coton-unisexe");
+    await expect(placeOrder([{ productId: id, quantity: 1, variantId: autre }])).rejects.toThrow(/VARIANT_REQUIRED/);
+    await as("admin", () => db.query("select public.ie_save_variant($1, $2, 'M', null, null, 0, false)", [id, m]));
+    await addVariant("t-shirt-coton-unisexe", "L", 1);
+    await expect(placeOrder([{ productId: id, quantity: 1, variantId: m }])).rejects.toThrow(/VARIANT_REQUIRED/);
+  });
+
+  it("une annulation remet le stock de chaque variante une seule fois, même avec deux variantes du même produit", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 4);
+    const l = await addVariant("t-shirt-coton-unisexe", "L", 4);
+    const id = await productId("t-shirt-coton-unisexe");
+    const order = await placeOrder([
+      { productId: id, quantity: 1, variantId: m },
+      { productId: id, quantity: 2, variantId: l },
+    ]);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(5);
+
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    expect(await variantStock(m)).toBe(4);
+    expect(await variantStock(l)).toBe(4);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(8);
+  });
+
+  it("l'annulation automatique d'une commande non payée remet aussi les variantes", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 3);
+    const id = await productId("t-shirt-coton-unisexe");
+    const order = await placeOrder([{ productId: id, quantity: 2, variantId: m }], "mpesa");
+    await db.query("update public.ie_orders set created_at = now() - interval '25 hours' where reference = $1", [order.reference]);
+    await db.query("select public.ie_release_expired_orders()");
+    expect(await variantStock(m)).toBe(3);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(3);
+  });
+
+  it("le stock d'un produit à variantes ne se règle que par variante, et reste positif", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 2);
+    const id = await productId("t-shirt-coton-unisexe");
+    await expect(as("admin", () => db.query("select public.ie_adjust_stock($1, 5, 'restock')", [id]))).rejects.toThrow(/USE_VARIANT_STOCK/);
+    await expect(as("admin", () => db.query("select public.ie_adjust_variant_stock($1, -3, 'correction')", [m]))).rejects.toThrow(/NEGATIVE_STOCK/);
+    const moves = await db.query<{ n: number }>("select count(*)::int as n from public.ie_stock_movements where variant_id = $1", [m]);
+    expect(moves.rows[0].n).toBe(1);
+  });
+
+  it("un produit sans variante se commande comme avant", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await placeOrder([{ productId: id, quantity: 2 }]);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(8);
+  });
+
+  it("le visiteur lit les variantes actives mais n'écrit rien ; l'équipe seule les gère", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 1);
+    const id = await productId("t-shirt-coton-unisexe");
+    await as("admin", () => db.query("select public.ie_save_variant($1, null, 'XL', null, null, 0, false)", [id]));
+    const seen = await as("anon", () => db.query<{ label: string }>("select label from public.ie_product_variants order by label"));
+    expect(seen.rows.map((r) => r.label)).toEqual(["M"]);
+    await expect(as("anon", () => db.query("update public.ie_product_variants set stock = 99 where id = $1", [m]))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_save_variant($1, null, 'Pirate')", [id]))).rejects.toThrow();
+    await expect(as("stranger", () => db.query("select public.ie_adjust_variant_stock($1, 5, 'restock')", [m]))).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("admin", () => db.query("select public.ie_save_variant($1, null, 'm')", [id]))).rejects.toThrow(/DUPLICATE_VARIANT/);
+  });
+
+  it("la migration des variantes se rejoue sans erreur", async () => {
+    await addVariant("t-shirt-coton-unisexe", "M", 2);
+    await db.exec(VARIANTES);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(2);
+  });
+});
+
