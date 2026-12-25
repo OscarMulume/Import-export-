@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
+import { CatalogueBrowser } from "@/components/catalogue-browser";
 import { ProductGrid } from "@/components/product-grid";
 import { categories } from "@/lib/site";
 
@@ -69,7 +71,9 @@ export default async function CategoryPage({
         ))}
       </div>
 
-      <ProductGrid category={category.slug} />
+      <Suspense fallback={<ProductGrid category={category.slug} />}>
+        <CatalogueBrowser category={category.slug} />
+      </Suspense>
     </section>
   );
 }

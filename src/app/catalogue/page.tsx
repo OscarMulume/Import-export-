@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
+import { CatalogueBrowser } from "@/components/catalogue-browser";
 import { ProductGrid } from "@/components/product-grid";
 import { categories } from "@/lib/site";
 
@@ -34,7 +36,9 @@ export default function CataloguePage() {
         ))}
       </div>
 
-      <ProductGrid />
+      <Suspense fallback={<ProductGrid />}>
+        <CatalogueBrowser />
+      </Suspense>
     </section>
   );
 }
