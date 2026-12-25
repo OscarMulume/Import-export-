@@ -3,8 +3,7 @@ name: Vérifications
 # Lint, typecheck, tests et build à chaque demande de fusion, avant toute fusion dans main.
 on:
   pull_request:
-  push:
-    branches-ignore: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

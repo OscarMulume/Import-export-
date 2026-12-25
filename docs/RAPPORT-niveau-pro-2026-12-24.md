@@ -9,6 +9,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | Étape | Fichiers | Tests | Tag | Poussé |
 |---|---|---|---|---|
 | 1. Recherche, filtres et tri du catalogue | `lib/catalogue-filter.ts`, `components/catalogue-browser.tsx`, `product-grid.tsx`, pages Catalogue et rayon | 264 verts (12 nouveaux), lint et typecheck verts | `recherche-catalogue-2026-12-25` (local) | branche oui |
+| 2. Vérifications à chaque demande de fusion (point 13) | `.github/workflows/ci.yml` | lint, typecheck, tests et build statique sur GitHub : verts sur la PR #6 | — | branche oui |
 
 ### 1. Recherche, filtres et tri
 
