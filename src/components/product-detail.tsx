@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { AddToCartButton } from "@/components/add-to-cart-button";
+import { PreorderPanel } from "@/components/preorder-panel";
 import { ProductReviews } from "@/components/product-reviews";
 import { ProductVisual } from "@/components/product-visual";
 import { QrCode } from "@/components/qr-code";
@@ -172,6 +173,8 @@ export function ProductDetail() {
               <dd className="mt-0.5 text-muted">Avec la référence de commande et votre téléphone, sans compte.</dd>
             </div>
           </dl>
+
+          {variants.length === 0 && product.stock === 0 ? <PreorderPanel product={product} /> : null}
 
           <ProductReviews productId={product.id} />
 

@@ -10,6 +10,7 @@ import type {
   SavedAddress,
   SavedAddressDraft,
 } from "../customer-account";
+import type { Preorder, PreorderInfo, PreorderInput } from "../preorder";
 import type { PromoCode, PromoDraft, PromoPreview } from "../promo-codes";
 import type { AdminReview, ProductReviews, ReviewableProduct, ReviewInput, ReviewStatus, ReviewSummary } from "../reviews";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
@@ -202,6 +203,17 @@ export interface StoreBackend {
   listPromoCodes(): Promise<PromoCode[]>;
   savePromoCode(draft: PromoDraft): Promise<PromoCode>;
   deletePromoCode(code: string): Promise<void>;
+
+  /** Précommande : ouverte ou non, acompte, produits en arrivage (fermée par défaut). */
+  preorderInfo(): Promise<PreorderInfo>;
+  placePreorder(input: PreorderInput): Promise<Preorder>;
+  trackPreorder(reference: string, phone: string): Promise<Preorder | null>;
+  declareDeposit(reference: string, phone: string): Promise<Preorder>;
+  adminPreorders(): Promise<Preorder[]>;
+  setPreorderStatus(reference: string, status: "confirmed" | "cancelled", note?: string): Promise<Preorder>;
+  /** L'arrivage est reçu : la précommande devient une commande normale (stock pris à ce moment). */
+  convertPreorder(reference: string): Promise<Order>;
+  savePreorderSettings(enabled: boolean, depositPercent: number): Promise<PreorderInfo>;
 
   /** Avis publiés : résumé de chaque produit (note moyenne et nombre). */
   reviewSummaries(): Promise<Record<string, ReviewSummary>>;

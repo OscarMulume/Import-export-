@@ -14,6 +14,7 @@ import { ShowcasePanel } from "./showcase-panel";
 import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
 import { JournalPanel } from "./journal-panel";
+import { PreordersPanel } from "./preorders-panel";
 import { PromoCodesPanel } from "./promo-codes-panel";
 import { ReviewsPanel } from "./reviews-panel";
 import { TeamPanel } from "./team-panel";
@@ -27,6 +28,7 @@ type Tab =
   | "discussions"
   | "avis"
   | "promo"
+  | "precommandes"
   | "fournisseurs"
   | "achats"
   | "livraison"
@@ -45,6 +47,7 @@ const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "discussions", label: "Discussions" },
   { id: "avis", label: "Avis clients" },
   { id: "promo", label: "Codes promo" },
+  { id: "precommandes", label: "Précommandes" },
   { id: "fournisseurs", label: "Fournisseurs" },
   { id: "achats", label: "Achats en Chine" },
   { id: "livraison", label: "Livraison" },
@@ -390,6 +393,7 @@ export function AdminApp() {
             {tab === "discussions" ? <ChatPanel /> : null}
             {tab === "avis" ? <ReviewsPanel /> : null}
             {tab === "promo" ? <PromoCodesPanel /> : null}
+            {tab === "precommandes" ? <PreordersPanel isOwner={isOwner} /> : null}
             {tab === "fournisseurs" ? <SuppliersPanel /> : null}
             {tab === "achats" ? <PurchasesPanel /> : null}
             {tab === "livraison" ? <ZonesPanel /> : null}

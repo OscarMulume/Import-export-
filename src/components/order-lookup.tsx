@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { PreorderCard } from "@/components/preorder-card";
 import { ReviewForm } from "@/components/review-form";
+import type { Preorder } from "@/lib/preorder";
 import { phoneForOrder, readLastOrder } from "@/lib/last-order";
 import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
@@ -35,6 +37,7 @@ export function OrderLookup() {
   const [reference, setReference] = useState(() => (searchParams.get("ref") ?? "").toUpperCase());
   const [phone, setPhone] = useState("");
   const [result, setResult] = useState<Order | null>(null);
+  const [preorder, setPreorder] = useState<Preorder | null>(null);
   const [searched, setSearched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +89,14 @@ export function OrderLookup() {
     setError(null);
     setNotice(null);
     try {
-      setResult(await backend().trackOrder(reference, phone));
+      // Une référence PR-… est une précommande : elle a son propre suivi.
+      if (reference.trim().toUpperCase().startsWith("PR-")) {
+        setResult(null);
+        setPreorder(await backend().trackPreorder(reference, phone));
+      } else {
+        setPreorder(null);
+        setResult(await backend().trackOrder(reference, phone));
+      }
       setSearched(true);
       setChange(null);
       setCheckedAt(new Date());
@@ -155,7 +165,9 @@ export function OrderLookup() {
         </p>
       ) : null}
 
-      {searched && !result && !error ? (
+      {preorder ? <PreorderCard preorder={preorder} phone={phone} onChange={setPreorder} /> : null}
+
+      {searched && !result && !preorder && !error ? (
         <div className="card p-5 text-sm" role="status">
           <p className="font-semibold">Aucune commande trouvée.</p>
           <p className="mt-1 text-muted">

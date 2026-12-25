@@ -37,6 +37,7 @@ const NUMEROS = readFileSync(
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const PRECOMMANDES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000600_precommandes.sql"), "utf8");
 const PROMO = readFileSync(join(process.cwd(), "supabase/migrations/20261225000500_codes_promo.sql"), "utf8");
 const AVIS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000400_avis.sql"), "utf8");
 const EMAILS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000300_email_clients.sql"), "utf8");
@@ -64,6 +65,7 @@ async function migrateAll() {
   await db.exec(EMAILS);
   await db.exec(AVIS);
   await db.exec(PROMO);
+  await db.exec(PRECOMMANDES);
 }
 
 const USERS = {
@@ -195,6 +197,8 @@ beforeEach(async () => {
     delete from public.ie_customer_emails;
     delete from public.ie_reviews;
     delete from public.ie_promo_codes;
+    delete from public.ie_preorders;
+    update public.ie_preorder_settings set enabled = false, deposit_percent = 30;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
     delete from public.ie_audit_log;
@@ -1675,6 +1679,143 @@ describe("codes promo (PostgreSQL)", () => {
   it("la migration se rejoue sans erreur", async () => {
     await db.exec(PROMO);
     const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_promo_codes', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("précommande avec acompte (PostgreSQL)", () => {
+  type Preorder = {
+    reference: string;
+    status: string;
+    quantity: number;
+    total: { usd: number; cdf: number };
+    deposit: { usd: number; cdf: number };
+    expectedOn: string | null;
+    orderReference: string | null;
+  };
+
+  beforeAll(async () => {
+    await db.exec(PROMO);
+    await db.exec(PRECOMMANDES);
+  });
+
+  async function setup(quantity = 5) {
+    const id = await productId("ecouteurs-sans-fil");
+    await db.query("update public.ie_products set stock = 0 where id = $1", [id]);
+    const purchase = await as("admin", async () =>
+      (
+        await db.query<{ p: { reference: string } }>("select public.ie_save_purchase($1::jsonb) as p", [
+          JSON.stringify({
+            supplier: "Fournisseur Guangzhou",
+            orderedOn: "2026-12-20",
+            expectedOn: "2027-01-15",
+            lines: [{ productId: id, label: "Écouteurs", quantity, unitCostUsd: 5 }],
+          }),
+        ])
+      ).rows[0].p,
+    );
+    await as("admin", () => db.query("select public.ie_set_purchase_status($1, 'ordered')", [purchase.reference]));
+    return { id, purchase: purchase.reference };
+  }
+  async function enable(percent = 30) {
+    await as("admin", () => db.query("select public.ie_save_preorder_settings(true, $1)", [percent]));
+  }
+  async function preorder(product: string, quantity: number, who = customer): Promise<Preorder> {
+    return as("anon", async () =>
+      (
+        await db.query<{ r: Preorder }>("select public.ie_place_preorder($1::jsonb, $2, $3, 'mpesa') as r", [
+          JSON.stringify(who),
+          product,
+          quantity,
+        ])
+      ).rows[0].r,
+    );
+  }
+  async function info() {
+    return as("anon", async () =>
+      (await db.query<{ r: { enabled: boolean; products: Record<string, { available: number; expectedOn: string }> } }>(
+        "select public.ie_preorder_info() as r",
+      )).rows[0].r,
+    );
+  }
+
+  it("éteinte par défaut : rien n'est proposé et toute précommande est refusée", async () => {
+    const { id } = await setup();
+    expect((await info()).enabled).toBe(false);
+    expect((await info()).products).toEqual({});
+    await expect(preorder(id, 1)).rejects.toThrow(/PREORDER_CLOSED/);
+  });
+
+  it("seul le propriétaire l'ouvre ; un produit épuisé en arrivage devient précommandable, dans la limite de l'arrivage", async () => {
+    const { id } = await setup(5);
+    await expect(as("helper", () => db.query("select public.ie_save_preorder_settings(true, 30)"))).rejects.toThrow(/NOT_OWNER/);
+    await enable(30);
+    const open = await info();
+    expect(open.products[id]).toEqual({ available: 5, expectedOn: "2027-01-15" });
+
+    const first = await preorder(id, 3);
+    expect(first.reference).toMatch(/^PR-\d{8}-[0-9A-F]{4}$/);
+    expect(first.status).toBe("awaiting_deposit");
+    expect(first.expectedOn).toBe("2027-01-15");
+    expect(Number(first.deposit.usd)).toBeCloseTo(Number(first.total.usd) * 0.3, 2);
+    expect(Number(first.deposit.cdf)).toBe(Math.round(Number(first.total.cdf) * 0.3));
+    await expect(preorder(id, 3)).rejects.toThrow(/PREORDER_LIMIT:2/);
+    expect((await info()).products[id].available).toBe(2);
+
+    const other = await productId("sac-a-dos-urbain");
+    await expect(preorder(other, 1)).rejects.toThrow(/PREORDER_UNAVAILABLE/);
+  });
+
+  it("le client déclare l'acompte ; l'équipe confirme puis transforme en commande quand l'arrivage est reçu", async () => {
+    const { id, purchase } = await setup(5);
+    await enable(50);
+    const placed = await preorder(id, 2);
+    await expect(
+      as("anon", () => db.query("select public.ie_declare_deposit($1, '+243 899 999 999')", [placed.reference])),
+    ).rejects.toThrow(/ORDER_NOT_UPDATABLE/);
+    const declared = await as("anon", async () =>
+      (await db.query<{ r: Preorder }>("select public.ie_declare_deposit($1, $2) as r", [placed.reference, customer.phone])).rows[0].r,
+    );
+    expect(declared.status).toBe("deposit_declared");
+
+    await expect(as("anon", () => db.query("select public.ie_admin_preorders()"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_preorders"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("select public.ie_convert_preorder($1)", [placed.reference]))).rejects.toThrow(/PREORDER_NOT_CONFIRMED/);
+    await as("admin", () => db.query("select public.ie_set_preorder_status($1, 'confirmed', 'Acompte reçu sur M-Pesa')", [placed.reference]));
+
+    // Avant réception : pas de stock, la transformation échoue sans rien changer.
+    await expect(as("admin", () => db.query("select public.ie_convert_preorder($1)", [placed.reference]))).rejects.toThrow(/OUT_OF_STOCK/);
+    await as("admin", () => db.query("select public.ie_set_purchase_status($1, 'received')", [purchase]));
+    const order = await as("admin", async () =>
+      (await db.query<{ o: OrderJson & { adminNote?: string } }>("select public.ie_convert_preorder($1) as o", [placed.reference])).rows[0].o,
+    );
+    expect(order.reference).toMatch(/^IE-/);
+    expect(order.status).toBe("preparing");
+    const stock = await db.query<{ stock: number }>("select stock from public.ie_products where id = $1", [id]);
+    expect(stock.rows[0].stock).toBe(3);
+    const note = await db.query<{ admin_note: string }>("select admin_note from public.ie_orders where reference = $1", [order.reference]);
+    expect(note.rows[0].admin_note).toContain(placed.reference);
+    expect(note.rows[0].admin_note).toContain("Reste à payer");
+
+    const tracked = await as("anon", async () =>
+      (await db.query<{ r: Preorder }>("select public.ie_track_preorder($1, $2) as r", [placed.reference, customer.phone])).rows[0].r,
+    );
+    expect(tracked).toMatchObject({ status: "converted", orderReference: order.reference });
+    await expect(as("admin", () => db.query("select public.ie_set_preorder_status($1, 'cancelled')", [placed.reference]))).rejects.toThrow(/PREORDER_LOCKED/);
+  });
+
+  it("une précommande annulée libère sa place dans l'arrivage", async () => {
+    const { id } = await setup(2);
+    await enable();
+    const placed = await preorder(id, 2);
+    expect((await info()).products[id]).toBeUndefined();
+    await as("admin", () => db.query("select public.ie_set_preorder_status($1, 'cancelled')", [placed.reference]));
+    expect((await info()).products[id].available).toBe(2);
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(PRECOMMANDES);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_preorders', 'select') as ok");
     expect(res.rows[0].ok).toBe(false);
   });
 });

@@ -56,6 +56,15 @@ import {
   type SavedAddressDraft,
 } from "../customer-account";
 import {
+  depositFor,
+  PREORDER_CLOSED,
+  preorderErrorMessage,
+  type Preorder,
+  type PreorderAvailability,
+  type PreorderInfo,
+  type PreorderInput,
+} from "../preorder";
+import {
   computeDiscount,
   normalizeCode,
   promoErrorMessage,
@@ -101,6 +110,7 @@ export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
 export const LOCAL_ACCOUNTS_KEY = "ie.demo.comptes.v1";
 export const LOCAL_REVIEWS_KEY = "ie.demo.avis.v1";
 export const LOCAL_PROMO_KEY = "ie.demo.codes-promo.v1";
+export const LOCAL_PREORDERS_KEY = "ie.demo.precommandes.v1";
 
 type LocalReview = AdminReview & { phoneKey: string };
 
@@ -436,6 +446,60 @@ export function createLocalBackend(
     if (hasVariants(product)) product.stock = sellableStock(product);
   }
 
+  type LocalPreorders = { enabled: boolean; depositPercent: number; list: Preorder[] };
+
+  function readPreorders(): LocalPreorders {
+    try {
+      const parsed = JSON.parse(storage.getItem(LOCAL_PREORDERS_KEY) ?? "null") as LocalPreorders | null;
+      if (parsed && Array.isArray(parsed.list)) return parsed;
+    } catch {
+      // Données illisibles : on repart de la précommande fermée.
+    }
+    return { enabled: false, depositPercent: PREORDER_CLOSED.depositPercent, list: [] };
+  }
+
+  function writePreorders(value: LocalPreorders): void {
+    storage.setItem(LOCAL_PREORDERS_KEY, JSON.stringify(value));
+  }
+
+  /** Mêmes règles que ie_preorder_capacity : produit épuisé, sans variantes, dans un achat en cours. */
+  function preorderCapacity(): Record<string, PreorderAvailability> {
+    const { list } = readPreorders();
+    const products = readSnapshot().products;
+    const result: Record<string, PreorderAvailability> = {};
+    for (const purchase of readPurchases()) {
+      if (!["ordered", "paid", "shipped", "customs"].includes(purchase.status)) continue;
+      for (const line of purchase.lines) {
+        if (!line.productId) continue;
+        const product = products.find((p) => p.id === line.productId);
+        if (!product || !product.active || product.stock !== 0 || hasVariants(product)) continue;
+        const current = result[line.productId] ?? { available: 0, expectedOn: null };
+        const expected = purchase.shipping?.expectedOn || null;
+        result[line.productId] = {
+          available: current.available + line.quantity,
+          expectedOn: !current.expectedOn ? expected : expected && expected < current.expectedOn ? expected : current.expectedOn,
+        };
+      }
+    }
+    for (const preorder of list) {
+      if (!["awaiting_deposit", "deposit_declared", "confirmed"].includes(preorder.status)) continue;
+      const entry = result[preorder.productId];
+      if (entry) entry.available = Math.max(0, entry.available - preorder.quantity);
+    }
+    return result;
+  }
+
+  function preorderInfoNow(): PreorderInfo {
+    const stored = readPreorders();
+    if (!stored.enabled) return { enabled: false, depositPercent: stored.depositPercent, products: {} };
+    const products = Object.fromEntries(Object.entries(preorderCapacity()).filter(([, value]) => value.available > 0));
+    return { enabled: true, depositPercent: stored.depositPercent, products };
+  }
+
+  function findPreorder(stored: LocalPreorders, reference: string): Preorder | undefined {
+    return stored.list.find((p) => p.reference === reference.trim().toUpperCase());
+  }
+
   function readPromos(): PromoCode[] {
     try {
       const parsed: unknown = JSON.parse(storage.getItem(LOCAL_PROMO_KEY) ?? "[]");
@@ -758,6 +822,117 @@ export function createLocalBackend(
 
     async deletePromoCode(code: string) {
       writePromos(readPromos().filter((p) => p.code !== code));
+    },
+
+    async preorderInfo() {
+      return preorderInfoNow();
+    },
+
+    async placePreorder(input: PreorderInput) {
+      const stored = readPreorders();
+      if (!stored.enabled) throw new StoreError("UNKNOWN", "La précommande n’est pas ouverte pour le moment.");
+      const errors = validateCustomer({ ...input.customer });
+      if (Object.keys(errors).length > 0) throw new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+      if (!zoneForCommune(readSnapshot().zones, input.customer.commune.trim())) {
+        throw new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
+      }
+      if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 20) throw new StoreError("UNKNOWN", "Quantité invalide.");
+      const product = readSnapshot().products.find((p) => p.id === input.productId);
+      const capacity = preorderCapacity()[input.productId];
+      if (!product || !capacity) throw new StoreError("UNKNOWN", "Ce produit ne peut pas être précommandé.");
+      if (capacity.available < input.quantity) {
+        throw new StoreError("UNKNOWN", preorderErrorMessage(`PREORDER_LIMIT:${capacity.available}`) ?? "Quantité trop grande.");
+      }
+      const total = { usd: Math.round(product.price.usd * input.quantity * 100) / 100, cdf: product.price.cdf * input.quantity };
+      const preorder: Preorder = {
+        reference: generateOrderReference(now(), random).replace(/^IE-/, "PR-"),
+        createdAt: now().toISOString(),
+        status: "awaiting_deposit",
+        productId: product.id,
+        productName: product.name,
+        quantity: input.quantity,
+        total,
+        deposit: depositFor(total, stored.depositPercent),
+        depositPercent: stored.depositPercent,
+        paymentMethod: input.paymentMethod,
+        expectedOn: capacity.expectedOn,
+        orderReference: null,
+        customer: {
+          name: input.customer.name.trim(),
+          phone: input.customer.phone.trim(),
+          commune: input.customer.commune.trim(),
+          address: input.customer.address.trim(),
+        },
+      };
+      writePreorders({ ...stored, list: [preorder, ...stored.list] });
+      return preorder;
+    },
+
+    async trackPreorder(reference: string, phone: string) {
+      const found = findPreorder(readPreorders(), reference);
+      return found && phoneKey(found.customer.phone) === phoneKey(phone) && phoneKey(phone).length >= 8 ? found : null;
+    },
+
+    async declareDeposit(reference: string, phone: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found || phoneKey(found.customer.phone) !== phoneKey(phone) || found.status !== "awaiting_deposit") {
+        throw new StoreError("UNKNOWN", "Cette précommande ne peut pas être mise à jour.");
+      }
+      found.status = "deposit_declared";
+      writePreorders(stored);
+      return found;
+    },
+
+    async adminPreorders() {
+      return readPreorders().list;
+    },
+
+    async setPreorderStatus(reference: string, status: "confirmed" | "cancelled", note?: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found) throw new StoreError("NOT_FOUND", "Précommande introuvable.");
+      if (found.status === "converted" || found.status === "cancelled") {
+        throw new StoreError("UNKNOWN", preorderErrorMessage("PREORDER_LOCKED") ?? "");
+      }
+      found.status = status;
+      if (note?.trim()) found.adminNote = note.trim();
+      writePreorders(stored);
+      return found;
+    },
+
+    async convertPreorder(reference: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found) throw new StoreError("NOT_FOUND", "Précommande introuvable.");
+      if (found.status !== "confirmed") throw new StoreError("UNKNOWN", preorderErrorMessage("PREORDER_NOT_CONFIRMED") ?? "");
+      const order = await this.placeOrder({
+        customer: found.customer,
+        lines: [{ productId: found.productId, quantity: found.quantity }],
+        paymentMethod: found.paymentMethod,
+      });
+      const rest = { usd: Math.round((order.totals.usd - found.deposit.usd) * 100) / 100, cdf: order.totals.cdf - found.deposit.cdf };
+      const updated = await this.setOrderStatus(
+        order.reference,
+        "preparing",
+        `Précommande ${found.reference} : acompte de ${found.deposit.usd} USD (${found.deposit.cdf} FC) reçu. Reste à payer : ${rest.usd} USD (${rest.cdf} FC), livraison comprise.`,
+      );
+      const after = readPreorders();
+      const again = findPreorder(after, reference);
+      if (again) {
+        again.status = "converted";
+        again.orderReference = order.reference;
+        writePreorders(after);
+      }
+      return updated;
+    },
+
+    async savePreorderSettings(enabled: boolean, depositPercent: number) {
+      if (!Number.isInteger(depositPercent) || depositPercent < 10 || depositPercent > 100) {
+        throw new StoreError("UNKNOWN", "L’acompte va de 10 à 100 %.");
+      }
+      writePreorders({ ...readPreorders(), enabled, depositPercent });
+      return preorderInfoNow();
     },
 
     async reviewSummaries() {

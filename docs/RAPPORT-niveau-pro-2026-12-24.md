@@ -16,6 +16,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 7. Vérification par e-mail et envoi réel des SMS et e-mails (demande d'Oscar du 25/12) | `supabase/migrations/20261225000300_email_clients.sql`, `supabase/functions/_shared/messaging.ts`, `supabase/functions/customer-code/` (fonction et README), `lib/customer-account.ts`, `components/customer-account-panel.tsx`, les deux sources de données | 331 verts (25 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction non déployée, aucun compte ouvert, aucune clé (ARRÊT)** |
 | 8. Avis clients vérifiés et modérés (point 6) | `supabase/migrations/20261225000400_avis.sql`, `lib/reviews.ts`, `components/stars.tsx`, `product-reviews.tsx`, `review-form.tsx`, `admin/reviews-panel.tsx`, fiche produit, suivi de commande, onglet Avis clients | 339 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 9. Codes promo (point 5) et correction des variantes à la commande | `supabase/migrations/20261225000500_codes_promo.sql` (générée par un script depuis la fonction de commande des variantes), `lib/promo-codes.ts`, `components/admin/promo-codes-panel.tsx`, commande, suivi, administration des commandes | 350 verts (11 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
+| 10. Précommande avec acompte (point 7), éteinte par défaut | `supabase/migrations/20261225000600_precommandes.sql`, `lib/preorder.ts`, `components/preorder-panel.tsx`, `preorder-card.tsx`, `admin/preorders-panel.tsx`, fiche produit, suivi, onglet Précommandes | 358 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -143,4 +144,37 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
   produit à variantes aurait été refusé à la commande. C'est corrigé et couvert par un test.
 - Pas fait : liste d'envies (à faire après la précommande si Oscar la veut toujours).
 - **ARRÊT :** appliquer `20261225000500_codes_promo.sql` (après `000000` et `000200`).
+
+### 10. Précommande avec acompte
+
+- **Éteinte par défaut.** Seul le propriétaire l'ouvre, dans l'onglet **Précommandes**, et choisit l'acompte
+  (10 à 100 %, 30 % proposé). Tant qu'elle est fermée, le site ne change pas.
+- Un produit épuisé, sans tailles ni couleurs, devient précommandable seulement s'il fait partie d'un achat en
+  cours dans « Achats en Chine » (commandé, payé, expédié ou en douane). La quantité possible est celle de
+  l'arrivage moins ce qui est déjà précommandé. La date affichée est la date d'arrivée prévue saisie sur l'achat ;
+  sans date, le site dit « Date d'arrivée à confirmer ». Rien n'est inventé.
+- Le client paie l'acompte par mobile money **comme aujourd'hui** (envoi au numéro de la boutique, puis « J'ai
+  envoyé l'acompte »). Aucun paiement en ligne n'est ajouté, et le paiement à la livraison n'est pas proposé pour
+  un acompte. La précommande se suit avec sa référence PR-… dans « Suivi de commande ».
+- L'équipe marque « Acompte reçu », puis, une fois l'achat reçu, « Transformer en commande » : la commande IE-…
+  est créée par la même fonction que toutes les commandes (stock pris à ce moment), passe en préparation, et sa
+  note indique l'acompte reçu et le reste à payer.
+- Les précommandes ont leur propre table : la libération des commandes non payées et les annulations de
+  commandes ne sont pas touchées. Tout changement est noté au journal.
+- Limite remarquée : un achat fournisseur reçu ajoute du stock au produit, pas à ses tailles ou couleurs. Pour un
+  produit à variantes, le stock reçu se règle encore taille par taille dans « Produits et stock ».
+- **ARRÊT :** appliquer `20261225000600_precommandes.sql` (après `000500`), puis ouvrir la précommande si Oscar
+  le souhaite.
+
+## Ordre d'application des migrations (aucune n'est appliquée)
+
+1. `20261225000000_variantes.sql`
+2. `20261225000100_comptes_clients.sql`
+3. `20261225000200_journal.sql`
+4. `20261225000300_email_clients.sql`
+5. `20261225000400_avis.sql`
+6. `20261225000500_codes_promo.sql`
+7. `20261225000600_precommandes.sql`
+
+Chaque migration est rejouée deux fois de suite dans les tests (PGlite) sans erreur.
 

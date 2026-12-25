@@ -4,6 +4,14 @@ import type { CodeChannel, SavedAddress, SavedAddressDraft } from "../customer-a
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import type { Money } from "../money";
+import {
+  isPreorderStatus,
+  PREORDER_CLOSED,
+  preorderErrorMessage,
+  type Preorder,
+  type PreorderInfo,
+  type PreorderInput,
+} from "../preorder";
 import { normalizeCode, promoErrorMessage, validatePromoDraft, type PromoCode, type PromoDraft } from "../promo-codes";
 import { isReviewStatus, type ReviewInput, type ReviewStatus, type ReviewSummary } from "../reviews";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
@@ -120,6 +128,35 @@ function mapChatThreadRow(row: Row): ChatThread {
     lastMessageAt: str(row.last_message_at),
     lastPreview: str(row.last_preview),
     createdAt: str(row.created_at),
+  };
+}
+
+function mapPreorderInfo(row: Row): PreorderInfo {
+  const products: PreorderInfo["products"] = {};
+  for (const [id, value] of Object.entries((row.products ?? {}) as Record<string, Row>)) {
+    products[id] = { available: Math.floor(num(value.available)), expectedOn: str(value.expectedOn) || null };
+  }
+  return { enabled: row.enabled === true, depositPercent: Math.floor(num(row.depositPercent)) || 30, products };
+}
+
+function mapPreorder(row: Row): Preorder {
+  const customer = (row.customer ?? {}) as Row;
+  const method = str(row.paymentMethod);
+  return {
+    reference: str(row.reference),
+    createdAt: str(row.createdAt),
+    status: isPreorderStatus(row.status) ? row.status : "awaiting_deposit",
+    productId: str(row.productId),
+    productName: str(row.productName),
+    quantity: Math.floor(num(row.quantity)),
+    total: money(row.total),
+    deposit: money(row.deposit),
+    depositPercent: Math.floor(num(row.depositPercent)),
+    paymentMethod: (["mpesa", "airtel", "orange", "afrimoney"].includes(method) ? method : "mpesa") as Preorder["paymentMethod"],
+    expectedOn: str(row.expectedOn) || null,
+    orderReference: str(row.orderReference) || null,
+    customer: { name: str(customer.name), phone: str(customer.phone), commune: str(customer.commune), address: str(customer.address) },
+    adminNote: str(row.adminNote) || undefined,
   };
 }
 
@@ -502,6 +539,8 @@ export function toStoreError(error: unknown): StoreError {
   }
   if (message.includes("SESSION_EXPIRED"))
     return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+  const preorder = preorderErrorMessage(message);
+  if (preorder) return new StoreError("UNKNOWN", preorder);
   if (/PROMO_[A-Z_]+/.test(message)) {
     return new StoreError("UNKNOWN", promoErrorMessage(message.match(/PROMO_[A-Z_]+(:[\d.]+)?/)?.[0] ?? "PROMO_INVALID"));
   }
@@ -963,6 +1002,55 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async deletePromoCode(code: string) {
       const { error } = await client.from("ie_promo_codes").delete().eq("code", code);
       if (error) throw toStoreError(error);
+    },
+
+    async preorderInfo() {
+      const { data, error } = await client.rpc("ie_preorder_info");
+      // Sans la migration, la précommande reste fermée.
+      if (error || !data) return PREORDER_CLOSED;
+      return mapPreorderInfo(data as Row);
+    },
+
+    async placePreorder(input: PreorderInput) {
+      return mapPreorder(
+        await rpc<Row>("ie_place_preorder", {
+          p_customer: {
+            name: input.customer.name.trim(),
+            phone: input.customer.phone.trim(),
+            commune: input.customer.commune.trim(),
+            address: input.customer.address.trim(),
+          },
+          p_product_id: input.productId,
+          p_quantity: input.quantity,
+          p_payment_method: input.paymentMethod,
+        }),
+      );
+    },
+
+    async trackPreorder(reference: string, phone: string) {
+      const data = await rpc<Row | null>("ie_track_preorder", { p_reference: reference.trim(), p_phone: phone.trim() });
+      return data ? mapPreorder(data) : null;
+    },
+
+    async declareDeposit(reference: string, phone: string) {
+      return mapPreorder(await rpc<Row>("ie_declare_deposit", { p_reference: reference.trim(), p_phone: phone.trim() }));
+    },
+
+    async adminPreorders() {
+      const data = await rpc<unknown>("ie_admin_preorders", {});
+      return (Array.isArray(data) ? (data as Row[]) : []).map(mapPreorder);
+    },
+
+    async setPreorderStatus(reference: string, status: "confirmed" | "cancelled", note?: string) {
+      return mapPreorder(await rpc<Row>("ie_set_preorder_status", { p_reference: reference, p_status: status, p_note: note?.trim() || null }));
+    },
+
+    async convertPreorder(reference: string) {
+      return mapOrderJson(await rpc<unknown>("ie_convert_preorder", { p_reference: reference }));
+    },
+
+    async savePreorderSettings(enabled: boolean, depositPercent: number) {
+      return mapPreorderInfo(await rpc<Row>("ie_save_preorder_settings", { p_enabled: enabled, p_deposit_percent: depositPercent }));
     },
 
     async reviewSummaries() {
