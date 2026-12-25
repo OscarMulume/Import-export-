@@ -3,6 +3,7 @@ import type { Product, ProductVariant } from "../catalogue";
 import type { CodeChannel, SavedAddress, SavedAddressDraft } from "../customer-account";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
+import { isReviewStatus, type ReviewInput, type ReviewStatus, type ReviewSummary } from "../reviews";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import { isValidReleaseHours } from "../stock-release";
 import {
@@ -479,6 +480,11 @@ export function toStoreError(error: unknown): StoreError {
   }
   if (message.includes("SESSION_EXPIRED"))
     return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+  if (message.includes("NOT_DELIVERED")) return new StoreError("UNKNOWN", "Vous pourrez donner votre avis une fois la commande livrée.");
+  if (message.includes("ALREADY_REVIEWED")) return new StoreError("UNKNOWN", "Vous avez déjà donné votre avis sur ce produit. Merci !");
+  if (message.includes("NOT_IN_ORDER")) return new StoreError("UNKNOWN", "Ce produit ne fait pas partie de la commande.");
+  if (message.includes("INVALID_RATING")) return new StoreError("UNKNOWN", "Choisissez une note de 1 à 5 étoiles.");
+  if (message.includes("REVIEW_TOO_LONG")) return new StoreError("UNKNOWN", "1000 caractères au plus.");
   if (message.includes("CODE_EXPIRED")) return new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
   if (message.includes("CODE_LOCKED")) return new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
   if (message.includes("INVALID_CODE")) return new StoreError("INVALID_CODE", "Tapez les 6 chiffres du code reçu.");
@@ -885,6 +891,68 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
         entityId: str(row.entity_id) || null,
         changes: (row.changes && typeof row.changes === "object" ? row.changes : {}) as AuditEntry["changes"],
       }));
+    },
+
+    async reviewSummaries() {
+      const { data, error } = await client.rpc("ie_review_summaries");
+      // Sans la migration des avis, aucun résumé : les fiches s'affichent sans note.
+      if (error || !data || typeof data !== "object") return {};
+      const result: Record<string, ReviewSummary> = {};
+      for (const [id, value] of Object.entries(data as Record<string, Row>)) {
+        result[id] = { count: Math.floor(num(value.count)), average: value.average === null ? null : num(value.average) };
+      }
+      return result;
+    },
+
+    async productReviews(productId: string) {
+      const { data, error } = await client.rpc("ie_product_reviews", { p_product_id: productId });
+      if (error || !data) return { count: 0, average: null, reviews: [] };
+      const row = data as Row;
+      return {
+        count: Math.floor(num(row.count)),
+        average: row.average === null || row.average === undefined ? null : num(row.average),
+        reviews: (Array.isArray(row.reviews) ? (row.reviews as Row[]) : []).map((r) => ({
+          rating: Math.floor(num(r.rating)),
+          body: str(r.body),
+          author: str(r.author),
+          createdAt: str(r.createdAt),
+        })),
+      };
+    },
+
+    async reviewableProducts(reference: string, phone: string) {
+      const { data, error } = await client.rpc("ie_reviewable_products", { p_reference: reference, p_phone: phone });
+      if (error || !Array.isArray(data)) return [];
+      return (data as Row[]).map((r) => ({ productId: str(r.productId), name: str(r.name) }));
+    },
+
+    async submitReview(input: ReviewInput) {
+      await rpc<unknown>("ie_submit_review", {
+        p_reference: input.reference.trim(),
+        p_phone: input.phone.trim(),
+        p_product_id: input.productId,
+        p_rating: input.rating,
+        p_body: input.body.trim(),
+      });
+    },
+
+    async adminReviews(status?: ReviewStatus) {
+      const data = await rpc<unknown>("ie_admin_reviews", { p_status: status ?? null });
+      return (Array.isArray(data) ? (data as Row[]) : []).map((r) => ({
+        id: str(r.id),
+        productId: str(r.productId),
+        productName: str(r.productName),
+        reference: str(r.reference),
+        rating: Math.floor(num(r.rating)),
+        body: str(r.body),
+        author: str(r.author),
+        status: isReviewStatus(r.status) ? r.status : "pending",
+        createdAt: str(r.createdAt),
+      }));
+    },
+
+    async moderateReview(id: string, status: ReviewStatus) {
+      await rpc<unknown>("ie_moderate_review", { p_id: id, p_status: status });
     },
 
     async logAdminSignIn() {

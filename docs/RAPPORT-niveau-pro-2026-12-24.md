@@ -14,6 +14,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 5. Bot de la boutique amélioré (demande d'Oscar du 25/12) | `lib/bot.ts`, `components/store-bot.tsx` | 298 verts (6 nouveaux) | — | branche oui |
 | 6. Journal des actions, traçabilité (demande d'Oscar du 25/12, point 12) | `supabase/migrations/20261225000200_journal.sql`, `lib/audit.ts`, `components/admin/journal-panel.tsx`, onglet Journal | 306 verts (8 nouveaux, dont 5 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 7. Vérification par e-mail et envoi réel des SMS et e-mails (demande d'Oscar du 25/12) | `supabase/migrations/20261225000300_email_clients.sql`, `supabase/functions/_shared/messaging.ts`, `supabase/functions/customer-code/` (fonction et README), `lib/customer-account.ts`, `components/customer-account-panel.tsx`, les deux sources de données | 331 verts (25 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction non déployée, aucun compte ouvert, aucune clé (ARRÊT)** |
+| 8. Avis clients vérifiés et modérés (point 6) | `supabase/migrations/20261225000400_avis.sql`, `lib/reviews.ts`, `components/stars.tsx`, `product-reviews.tsx`, `review-form.tsx`, `admin/reviews-panel.tsx`, fiche produit, suivi de commande, onglet Avis clients | 339 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -111,4 +112,17 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
   - L'API SMS d'Orange RDC est marquée « dépréciée » sur son site : non branchée.
 - **ARRÊT :** appliquer `20261225000300_email_clients.sql` (après `000100`), déployer `customer-code`, ouvrir un
   compte chez un fournisseur et mettre les secrets. Marche à suivre : `supabase/functions/customer-code/README.md`.
+
+### 8. Avis clients vérifiés
+
+- Seul un client dont la commande est **livrée** peut noter un produit de cette commande, une fois par produit.
+  Il le fait depuis le suivi de commande (référence et numéro, comme pour suivre le colis). Aucun faux avis
+  possible, et aucun avis n'est inventé : la fiche affiche « Pas encore d'avis » tant qu'il n'y en a pas.
+- Un avis arrive « À vérifier » dans le nouvel onglet **Avis clients** de l'administration ; il n'est visible
+  qu'après « Publier ». « Masquer » le retire. Le journal note qui publie ou masque.
+- Sur la fiche produit : note moyenne, nombre d'avis, texte, prénom et initiale du nom, date et « Achat vérifié ».
+  Jamais le numéro, l'adresse ni la référence de la commande. Étoiles lues par les lecteurs d'écran, choix de la
+  note au clavier avec des cibles de 44 px.
+- Pas encore fait : les étoiles sur les cartes du catalogue (le résumé est prêt côté base : `ie_review_summaries`).
+- **ARRÊT :** appliquer `20261225000400_avis.sql` (après `000200`).
 

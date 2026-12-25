@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ReviewForm } from "@/components/review-form";
 import { phoneForOrder, readLastOrder } from "@/lib/last-order";
 import { formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
@@ -250,6 +251,10 @@ export function OrderLookup() {
 
           {result.status === "shipped" ? (
             <DeliveryTracker reference={result.reference} phone={phone || result.customer.phone} />
+          ) : null}
+
+          {result.status === "delivered" ? (
+            <ReviewForm reference={result.reference} phone={phone || result.customer.phone} />
           ) : null}
 
           <Link href="/catalogue" className="btn btn-ghost">

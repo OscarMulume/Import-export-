@@ -10,6 +10,7 @@ import type {
   SavedAddress,
   SavedAddressDraft,
 } from "../customer-account";
+import type { AdminReview, ProductReviews, ReviewableProduct, ReviewInput, ReviewStatus, ReviewSummary } from "../reviews";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
@@ -192,6 +193,16 @@ export interface StoreBackend {
   requestEmailLink(token: string, email: string): Promise<CodeRequest>;
   confirmCustomerEmail(token: string, code: string): Promise<{ email: string }>;
   removeCustomerEmail(token: string): Promise<void>;
+
+  /** Avis publiés : résumé de chaque produit (note moyenne et nombre). */
+  reviewSummaries(): Promise<Record<string, ReviewSummary>>;
+  productReviews(productId: string): Promise<ProductReviews>;
+  /** Produits d'une commande livrée que le client peut encore noter. */
+  reviewableProducts(reference: string, phone: string): Promise<ReviewableProduct[]>;
+  submitReview(input: ReviewInput): Promise<void>;
+  /** Équipe : avis à modérer. */
+  adminReviews(status?: ReviewStatus): Promise<AdminReview[]>;
+  moderateReview(id: string, status: ReviewStatus): Promise<void>;
   trackOrder(reference: string, phone: string): Promise<Order | null>;
   declarePayment(reference: string, phone: string): Promise<Order>;
 

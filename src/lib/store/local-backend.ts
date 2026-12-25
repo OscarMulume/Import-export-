@@ -55,6 +55,15 @@ import {
   type SavedAddress,
   type SavedAddressDraft,
 } from "../customer-account";
+import {
+  reviewAuthor,
+  summarize,
+  validateReview,
+  type AdminReview,
+  type ReviewInput,
+  type ReviewStatus,
+  type ReviewSummary,
+} from "../reviews";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -81,6 +90,9 @@ export const LOCAL_CHAT_KEY = "ie.chat.v1";
 export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
 /** Comptes clients de démonstration : codes, sessions et adresses gardés dans ce navigateur seulement. */
 export const LOCAL_ACCOUNTS_KEY = "ie.demo.comptes.v1";
+export const LOCAL_REVIEWS_KEY = "ie.demo.avis.v1";
+
+type LocalReview = AdminReview & { phoneKey: string };
 
 type LocalAccounts = {
   codes: Record<string, { code: string; expiresAt: string; attempts: number; issued: string[] }>;
@@ -382,6 +394,28 @@ export function createLocalBackend(
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
   }
 
+  function readReviews(): LocalReview[] {
+    try {
+      const parsed: unknown = JSON.parse(storage.getItem(LOCAL_REVIEWS_KEY) ?? "[]");
+      return Array.isArray(parsed) ? (parsed as LocalReview[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeReviews(reviews: LocalReview[]): void {
+    storage.setItem(LOCAL_REVIEWS_KEY, JSON.stringify(reviews));
+  }
+
+  /** Commande livrée retrouvée par sa référence et son numéro (comme le suivi), sinon null. */
+  function deliveredOrder(reference: string, phone: string): Order | null {
+    const key = phoneKey(phone);
+    if (key.length < 8) return null;
+    const orders = readOrders();
+    const order = orders[findOrderIndex(orders, reference)];
+    return order && phoneKey(order.customer.phone) === key ? order : null;
+  }
+
   function findOrderIndex(orders: Order[], reference: string): number {
     const normalized = reference.trim().toUpperCase();
     return orders.findIndex((order) => order.reference === normalized);
@@ -639,6 +673,82 @@ export function createLocalBackend(
       accounts.emails = { ...accounts.emails, [key]: entry.email };
       writeAccounts(accounts);
       return { email: entry.email };
+    },
+
+    async reviewSummaries() {
+      const result: Record<string, ReviewSummary> = {};
+      const byProduct = new Map<string, number[]>();
+      for (const review of readReviews().filter((r) => r.status === "published")) {
+        byProduct.set(review.productId, [...(byProduct.get(review.productId) ?? []), review.rating]);
+      }
+      for (const [id, ratings] of byProduct) result[id] = summarize(ratings);
+      return result;
+    },
+
+    async productReviews(productId: string) {
+      const shown = readReviews()
+        .filter((r) => r.productId === productId && r.status === "published")
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return {
+        ...summarize(shown.map((r) => r.rating)),
+        reviews: shown.slice(0, 20).map(({ rating, body, author, createdAt }) => ({ rating, body, author, createdAt })),
+      };
+    },
+
+    async reviewableProducts(reference: string, phone: string) {
+      const order = deliveredOrder(reference, phone);
+      if (!order || order.status !== "delivered") return [];
+      const done = new Set(readReviews().filter((r) => r.reference === order.reference).map((r) => r.productId));
+      const seen = new Map<string, string>();
+      for (const item of order.items) {
+        if (!done.has(item.productId) && !seen.has(item.productId)) seen.set(item.productId, item.name.split(" — ")[0]);
+      }
+      return [...seen].map(([productId, name]) => ({ productId, name })).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    },
+
+    async submitReview(input: ReviewInput) {
+      const problem = validateReview(input);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const order = deliveredOrder(input.reference, input.phone);
+      if (!order) throw new StoreError("NOT_FOUND", "Commande introuvable. Vérifiez la référence et le numéro.");
+      if (order.status !== "delivered") throw new StoreError("UNKNOWN", "Vous pourrez donner votre avis une fois la commande livrée.");
+      const item = order.items.find((i) => i.productId === input.productId);
+      if (!item) throw new StoreError("UNKNOWN", "Ce produit ne fait pas partie de la commande.");
+      const reviews = readReviews();
+      if (reviews.some((r) => r.reference === order.reference && r.productId === input.productId)) {
+        throw new StoreError("UNKNOWN", "Vous avez déjà donné votre avis sur ce produit. Merci !");
+      }
+      reviews.unshift({
+        id: newId(),
+        productId: input.productId,
+        productName: item.name.split(" — ")[0],
+        reference: order.reference,
+        phoneKey: phoneKey(order.customer.phone),
+        rating: input.rating,
+        body: input.body.trim(),
+        author: reviewAuthor(order.customer.name),
+        status: "pending",
+        createdAt: now().toISOString(),
+      });
+      writeReviews(reviews);
+    },
+
+    async adminReviews(status?: ReviewStatus) {
+      return readReviews()
+        .filter((r) => !status || r.status === status)
+        .map((review) => {
+          const { phoneKey: _hidden, ...visible } = review;
+          void _hidden;
+          return visible;
+        });
+    },
+
+    async moderateReview(id: string, status: ReviewStatus) {
+      const reviews = readReviews();
+      const review = reviews.find((r) => r.id === id);
+      if (!review) throw new StoreError("NOT_FOUND", "Avis introuvable.");
+      review.status = status;
+      writeReviews(reviews);
     },
 
     async removeCustomerEmail(token: string) {

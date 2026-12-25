@@ -14,6 +14,7 @@ import { ShowcasePanel } from "./showcase-panel";
 import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
 import { JournalPanel } from "./journal-panel";
+import { ReviewsPanel } from "./reviews-panel";
 import { TeamPanel } from "./team-panel";
 import { SecondFactorChallenge, SecondFactorSetup } from "./second-factor";
 
@@ -23,6 +24,7 @@ type Tab =
   | "produits"
   | "vitrine"
   | "discussions"
+  | "avis"
   | "fournisseurs"
   | "achats"
   | "livraison"
@@ -39,6 +41,7 @@ const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "produits", label: "Produits et stock" },
   { id: "vitrine", label: "Vitrine" },
   { id: "discussions", label: "Discussions" },
+  { id: "avis", label: "Avis clients" },
   { id: "fournisseurs", label: "Fournisseurs" },
   { id: "achats", label: "Achats en Chine" },
   { id: "livraison", label: "Livraison" },
@@ -382,6 +385,7 @@ export function AdminApp() {
             {tab === "produits" ? <ProductsPanel /> : null}
             {tab === "vitrine" ? <ShowcasePanel /> : null}
             {tab === "discussions" ? <ChatPanel /> : null}
+            {tab === "avis" ? <ReviewsPanel /> : null}
             {tab === "fournisseurs" ? <SuppliersPanel /> : null}
             {tab === "achats" ? <PurchasesPanel /> : null}
             {tab === "livraison" ? <ZonesPanel /> : null}

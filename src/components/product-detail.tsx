@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { AddToCartButton } from "@/components/add-to-cart-button";
+import { ProductReviews } from "@/components/product-reviews";
 import { ProductVisual } from "@/components/product-visual";
 import { QrCode } from "@/components/qr-code";
 import { StockBadge } from "@/components/stock-badge";
@@ -171,6 +172,8 @@ export function ProductDetail() {
               <dd className="mt-0.5 text-muted">Avec la référence de commande et votre téléphone, sans compte.</dd>
             </div>
           </dl>
+
+          <ProductReviews productId={product.id} />
 
           {base ? (
             <details className="rounded-2xl border border-line p-4 text-sm">

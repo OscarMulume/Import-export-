@@ -37,6 +37,7 @@ const NUMEROS = readFileSync(
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const AVIS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000400_avis.sql"), "utf8");
 const EMAILS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000300_email_clients.sql"), "utf8");
 const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
 const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
@@ -60,6 +61,7 @@ async function migrateAll() {
   await db.exec(COMPTES);
   await db.exec(JOURNAL);
   await db.exec(EMAILS);
+  await db.exec(AVIS);
 }
 
 const USERS = {
@@ -189,6 +191,7 @@ beforeEach(async () => {
     delete from public.ie_customer_sessions;
     delete from public.ie_customer_addresses;
     delete from public.ie_customer_emails;
+    delete from public.ie_reviews;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
     delete from public.ie_audit_log;
@@ -1487,3 +1490,101 @@ describe("vérification par e-mail des comptes clients (PostgreSQL)", () => {
     expect(res.rows[0].ok).toBe(false);
   });
 });
+
+describe("avis clients vérifiés (PostgreSQL)", () => {
+  type Reviews = { count: number; average: number | null; reviews: { rating: number; body: string; author: string }[] };
+
+  async function deliveredOrder(slug = "sac-a-dos-urbain") {
+    const id = await productId(slug);
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    return { id, reference: order.reference };
+  }
+  async function setStatus(reference: string, status: string) {
+    await as("admin", () => db.query("select public.ie_set_order_status($1, $2)", [reference, status]));
+  }
+  async function submit(reference: string, phone: string, product: string, rating = 5, body = "Très bon sac, livré vite.") {
+    return as("anon", async () => {
+      const res = await db.query<{ r: { id: string; status: string } }>(
+        "select public.ie_submit_review($1, $2, $3, $4, $5) as r",
+        [reference, phone, product, rating, body],
+      );
+      return res.rows[0].r;
+    });
+  }
+  async function published(product: string): Promise<Reviews> {
+    return as("anon", async () => (await db.query<{ r: Reviews }>("select public.ie_product_reviews($1) as r", [product])).rows[0].r);
+  }
+
+  it("seule une commande livrée permet un avis, sur ses propres produits, une seule fois", async () => {
+    const { id, reference } = await deliveredOrder();
+    await expect(submit(reference, customer.phone, id)).rejects.toThrow(/NOT_DELIVERED/);
+    await setStatus(reference, "delivered");
+    await expect(submit(reference, "+243 899 999 999", id)).rejects.toThrow(/ORDER_NOT_FOUND/);
+    const other = await productId("montre-bracelet-acier");
+    await expect(submit(reference, customer.phone, other)).rejects.toThrow(/NOT_IN_ORDER/);
+    await expect(submit(reference, customer.phone, id, 6)).rejects.toThrow(/INVALID_RATING/);
+
+    const canReview = await as("anon", async () =>
+      (await db.query<{ r: { productId: string }[] }>("select public.ie_reviewable_products($1, $2) as r", [reference, customer.phone])).rows[0].r,
+    );
+    expect(canReview.map((p) => p.productId)).toEqual([id]);
+
+    expect((await submit(reference.toLowerCase(), customer.phone, id)).status).toBe("pending");
+    await expect(submit(reference, customer.phone, id)).rejects.toThrow(/ALREADY_REVIEWED/);
+  });
+
+  it("un avis n'est visible qu'après publication, sans numéro ni référence", async () => {
+    const { id, reference } = await deliveredOrder();
+    await setStatus(reference, "delivered");
+    const review = await submit(reference, customer.phone, id, 4);
+    expect((await published(id)).count).toBe(0);
+
+    await expect(as("anon", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]))).rejects.toThrow();
+    await expect(as("stranger", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]))).rejects.toThrow(/NOT_ADMIN/);
+    await as("helper", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]));
+
+    const shown = await published(id);
+    expect(shown.count).toBe(1);
+    expect(Number(shown.average)).toBe(4);
+    expect(shown.reviews[0].author).toMatch(/^\S+( [A-Z]\.)?$/);
+    expect(JSON.stringify(shown)).not.toContain(customer.phone.replace(/\D/g, "").slice(-6));
+    expect(JSON.stringify(shown)).not.toContain(reference);
+
+    const summaries = await as("anon", async () =>
+      (await db.query<{ r: Record<string, { count: number }> }>("select public.ie_review_summaries() as r")).rows[0].r,
+    );
+    expect(summaries[id].count).toBe(1);
+
+    await as("admin", () => db.query("select public.ie_moderate_review($1, 'hidden')", [review.id]));
+    expect((await published(id)).count).toBe(0);
+    const log = await db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log where entity = 'ie_reviews'");
+    expect(log.rows[0].n).toBe(2);
+  });
+
+  it("le navigateur ne lit jamais la table des avis, et l'équipe voit la liste à modérer", async () => {
+    const { id, reference } = await deliveredOrder();
+    await setStatus(reference, "delivered");
+    await submit(reference, customer.phone, id, 2, "Bretelle abîmée.");
+    await expect(as("anon", () => db.query("select * from public.ie_reviews"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_admin_reviews()"))).rejects.toThrow();
+    const list = await as("admin", async () =>
+      (await db.query<{ r: { status: string; reference: string; body: string }[] }>("select public.ie_admin_reviews('pending') as r")).rows[0].r,
+    );
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ status: "pending", reference, body: "Bretelle abîmée." });
+  });
+
+  it("donne le prénom et l'initiale du nom seulement", async () => {
+    const res = await db.query<{ a: string; b: string; c: string }>(
+      "select public.ie_review_author('Marie  kabila Ngoy') as a, public.ie_review_author('Jean') as b, public.ie_review_author('') as c",
+    );
+    expect(res.rows[0]).toEqual({ a: "Marie K.", b: "Jean", c: "Client" });
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(AVIS);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_reviews', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
