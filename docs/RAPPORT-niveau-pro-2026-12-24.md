@@ -11,6 +11,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 1. Recherche, filtres et tri du catalogue | `lib/catalogue-filter.ts`, `components/catalogue-browser.tsx`, `product-grid.tsx`, pages Catalogue et rayon | 264 verts (12 nouveaux), lint et typecheck verts | `recherche-catalogue-2026-12-25` (local) | branche oui |
 | 2. Vérifications à chaque demande de fusion (point 13) | `.github/workflows/ci.yml` | lint, typecheck, tests et build statique sur GitHub : verts sur la PR #6 | — | branche oui |
 | 4. Comptes clients sans mot de passe (point 2) | `supabase/migrations/20261225000100_comptes_clients.sql`, `supabase/functions/customer-code/`, `lib/customer-account.ts`, `lib/use-customer-session.ts`, `components/customer-account-panel.tsx`, Mon espace, commande | 292 verts (10 nouveaux, dont 7 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction Edge non déployée (ARRÊT)** |
+| 5. Bot de la boutique amélioré (demande d'Oscar du 25/12) | `lib/bot.ts`, `components/store-bot.tsx` | 298 verts (6 nouveaux) | — | branche oui |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -64,3 +65,14 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
   Oscar seul, jamais avec de vrais clients). En démonstration locale, le code est montré à l'écran.
 - **À fournir par Oscar :** le fournisseur SMS ou WhatsApp (TODO dans la fonction Edge), puis son accord pour
   appliquer `20261225000100_comptes_clients.sql` et déployer `customer-code`.
+
+### 5. Bot de la boutique (bulle « Aide et discussion »)
+
+Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par règles, sans IA externe). Il sait maintenant :
+- trouver un article par son nom, avec son prix en USD et en FC, son stock et ses tailles ou couleurs disponibles ;
+- répondre à un budget (« moins de 20 $ », « sous 10 dollars ») avec les articles en stock, du moins cher au plus cher ;
+- donner les frais et le délai de livraison de la commune nommée, lus dans les zones réglées par la boutique
+  (avec « tarif de démonstration » tant que la zone est en démo) ;
+- ouvrir le suivi d'une référence collée (IE-…) ; expliquer le compte sans mot de passe ;
+- passer la main à une personne : bouton « Écrire à la boutique » qui ouvre la discussion intégrée ;
+- boutons et liens de 44 px. Aucun contact, prix ou délai inventé.

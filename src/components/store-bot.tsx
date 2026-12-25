@@ -14,7 +14,7 @@ type Message = {
 };
 
 export function StoreBot() {
-  const { products } = useStore();
+  const { products, zones } = useStore();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"bot" | "shop">("bot");
   const [input, setInput] = useState("");
@@ -46,7 +46,7 @@ export function StoreBot() {
   function send(value: string) {
     const trimmed = value.trim();
     if (!trimmed) return;
-    const reply = answerBot(trimmed, products.length > 0 ? products : undefined);
+    const reply = answerBot(trimmed, products.length > 0 ? products : undefined, { zones });
     setMessages((previous) => [
       ...previous,
       { id: nextId.current++, role: "user", reply: { text: trimmed } },
@@ -147,11 +147,20 @@ export function StoreBot() {
                 {message.reply.links?.length ? (
                   <div className="flex flex-wrap gap-2">
                     {message.reply.links.map((link) =>
-                      link.href.startsWith("/") ? (
+                      link.action === "open-shop-chat" ? (
+                        <button
+                          key={link.href}
+                          type="button"
+                          className="min-h-11 rounded-full border border-accent bg-accent-soft px-3 text-xs font-medium text-accent-strong"
+                          onClick={() => setTab("shop")}
+                        >
+                          {link.label}
+                        </button>
+                      ) : link.href.startsWith("/") ? (
                         <Link
                           key={link.href}
                           href={link.href}
-                          className="rounded-full border border-line px-3 py-1 text-xs font-medium hover:bg-surface-alt"
+                          className="inline-flex min-h-11 items-center rounded-full border border-line px-3 text-xs font-medium hover:bg-surface-alt"
                         >
                           {link.label}
                         </Link>
@@ -159,7 +168,7 @@ export function StoreBot() {
                         <a
                           key={link.href}
                           href={link.href}
-                          className="rounded-full border border-line px-3 py-1 text-xs font-medium hover:bg-surface-alt"
+                          className="inline-flex min-h-11 items-center rounded-full border border-line px-3 text-xs font-medium hover:bg-surface-alt"
                         >
                           {link.label}
                         </a>
