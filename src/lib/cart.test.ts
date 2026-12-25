@@ -79,7 +79,7 @@ describe("resolveCart et cartTotals", () => {
   it("signale les quantités au-delà du stock", () => {
     const products = demoProducts.map((p) => (p.id === "vet-001" ? { ...p, stock: 1 } : p));
     const resolved = resolveCart([{ productId: "vet-001", quantity: 3 }], products);
-    expect(stockIssues(resolved)).toEqual([{ productId: "vet-001", name: "T-shirt coton unisexe", available: 1 }]);
+    expect(stockIssues(resolved)).toEqual([{ key: "vet-001", productId: "vet-001", name: "T-shirt coton unisexe", available: 1 }]);
   });
 });
 

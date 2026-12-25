@@ -76,3 +76,14 @@ export function demoSlides(products: Product[]): PromoSlide[] {
       active: true,
     }));
 }
+
+/**
+ * Produit vedette de l'accueil (vue éclatée) : celui de la première affiche visible,
+ * sinon le premier produit en vente qui a une vraie photo, sinon le premier produit en vente.
+ */
+export function featuredProduct(slides: PromoSlide[] | undefined, products: Product[]): Product | undefined {
+  const onSale = products.filter((p) => p.active);
+  const fromSlide = visibleSlides(slides, products).find((slide) => slide.productId);
+  const linked = fromSlide ? onSale.find((p) => p.id === fromSlide.productId) : undefined;
+  return linked ?? onSale.find((p) => Boolean(p.imageUrl)) ?? onSale[0];
+}

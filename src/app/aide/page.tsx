@@ -36,7 +36,7 @@ const questions = [
 export default function AidePage() {
   return (
     <section className="container-page py-12">
-      <h1 className="text-3xl font-semibold tracking-tight">Aide</h1>
+      <h1 className="text-section">Aide</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted">Les réponses aux questions les plus fréquentes.</p>
       <div className="mt-8 max-w-3xl space-y-3">
         {questions.map((item) => (

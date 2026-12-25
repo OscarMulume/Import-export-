@@ -13,7 +13,7 @@ export function siteUrl(env: Record<string, string | undefined> = process.env): 
 /** Pages publiques à indexer. L'administration, le panier et la commande en sont exclus. */
 export const PAGES_PUBLIQUES = ["/", "/catalogue/", ...categories.map((c) => `/catalogue/${c.slug}/`), "/suivi/", "/aide/"];
 
-export const PAGES_PRIVEES = ["/admin/", "/panier/", "/commande/", "/livreur/", "/compte/"];
+export const PAGES_PRIVEES = ["/admin/", "/panier/", "/commande/", "/livreur/", "/compte/", "/envies/"];
 
 export function sitemapEntries(base: string | null, maintenant = new Date()) {
   if (!base) return [];

@@ -1,6 +1,6 @@
-import type { Product } from "../catalogue";
+import { activeVariants, hasVariants, sellableStock, type Product, type ProductVariant } from "../catalogue";
 import { resolveCart } from "../cart";
-import { isValidQuantity } from "../money";
+import { isValidQuantity, type Money } from "../money";
 import {
   buildOrder,
   generateOrderReference,
@@ -46,6 +46,42 @@ import {
   type DeliveryTracking,
   type StartedDelivery,
 } from "../delivery";
+import {
+  MAX_ADDRESSES,
+  isValidEmail,
+  maskedEmail,
+  validateAddress,
+  type CodeChannel,
+  type SavedAddress,
+  type SavedAddressDraft,
+} from "../customer-account";
+import {
+  depositFor,
+  PREORDER_CLOSED,
+  preorderErrorMessage,
+  type Preorder,
+  type PreorderAvailability,
+  type PreorderInfo,
+  type PreorderInput,
+} from "../preorder";
+import {
+  computeDiscount,
+  normalizeCode,
+  promoErrorMessage,
+  promoRefusal,
+  validatePromoDraft,
+  type PromoCode,
+  type PromoDraft,
+} from "../promo-codes";
+import {
+  reviewAuthor,
+  summarize,
+  validateReview,
+  type AdminReview,
+  type ReviewInput,
+  type ReviewStatus,
+  type ReviewSummary,
+} from "../reviews";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -60,6 +96,7 @@ import {
   type StoreSettings,
   type StoreSnapshot,
   type TeamMember,
+  type VariantDraft,
 } from "./types";
 
 export const LOCAL_STORE_KEY = "ie.store.v2";
@@ -69,6 +106,23 @@ export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
 export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
 export const LOCAL_CHAT_KEY = "ie.chat.v1";
 export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
+/** Comptes clients de démonstration : codes, sessions et adresses gardés dans ce navigateur seulement. */
+export const LOCAL_ACCOUNTS_KEY = "ie.demo.comptes.v1";
+export const LOCAL_REVIEWS_KEY = "ie.demo.avis.v1";
+export const LOCAL_PROMO_KEY = "ie.demo.codes-promo.v1";
+export const LOCAL_PREORDERS_KEY = "ie.demo.precommandes.v1";
+
+type LocalReview = AdminReview & { phoneKey: string };
+
+type LocalAccounts = {
+  codes: Record<string, { code: string; expiresAt: string; attempts: number; issued: string[] }>;
+  sessions: Record<string, { phoneKey: string; expiresAt: string }>;
+  addresses: Record<string, SavedAddress[]>;
+  /** E-mail confirmé de chaque numéro (absent dans les anciennes données). */
+  emails?: Record<string, string>;
+  /** Code en attente pour confirmer une nouvelle adresse e-mail. */
+  links?: Record<string, { code: string; email: string; expiresAt: string; attempts: number }>;
+};
 
 type LocalChatThread = ChatThread & { token: string };
 type LocalDelivery = DeliveryTracking & { reference: string; token: string };
@@ -333,9 +387,53 @@ export function createLocalBackend(
     return rest;
   }
 
+  function readAccounts(): LocalAccounts {
+    try {
+      const parsed = JSON.parse(storage.getItem(LOCAL_ACCOUNTS_KEY) ?? "null") as LocalAccounts | null;
+      if (parsed && parsed.codes && parsed.sessions && parsed.addresses) return parsed;
+    } catch {
+      // Données illisibles : on repart à zéro.
+    }
+    return { codes: {}, sessions: {}, addresses: {} };
+  }
+
+  function writeAccounts(accounts: LocalAccounts): void {
+    storage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+  }
+
+  function sessionPhone(accounts: LocalAccounts, token: string): string {
+    const session = accounts.sessions[token];
+    if (!session || new Date(session.expiresAt).getTime() <= now().getTime()) {
+      throw new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+    }
+    return session.phoneKey;
+  }
+
   function newId(): string {
     const hex = Array.from({ length: 32 }, () => Math.floor(random() * 16).toString(16)).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }
+
+  function readReviews(): LocalReview[] {
+    try {
+      const parsed: unknown = JSON.parse(storage.getItem(LOCAL_REVIEWS_KEY) ?? "[]");
+      return Array.isArray(parsed) ? (parsed as LocalReview[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeReviews(reviews: LocalReview[]): void {
+    storage.setItem(LOCAL_REVIEWS_KEY, JSON.stringify(reviews));
+  }
+
+  /** Commande livrée retrouvée par sa référence et son numéro (comme le suivi), sinon null. */
+  function deliveredOrder(reference: string, phone: string): Order | null {
+    const key = phoneKey(phone);
+    if (key.length < 8) return null;
+    const orders = readOrders();
+    const order = orders[findOrderIndex(orders, reference)];
+    return order && phoneKey(order.customer.phone) === key ? order : null;
   }
 
   function findOrderIndex(orders: Order[], reference: string): number {
@@ -343,10 +441,106 @@ export function createLocalBackend(
     return orders.findIndex((order) => order.reference === normalized);
   }
 
+  /** Stock d'un produit à variantes = somme de ses variantes actives (même règle que la base). */
+  function syncStock(product: Product): void {
+    if (hasVariants(product)) product.stock = sellableStock(product);
+  }
+
+  type LocalPreorders = { enabled: boolean; depositPercent: number; list: Preorder[] };
+
+  function readPreorders(): LocalPreorders {
+    try {
+      const parsed = JSON.parse(storage.getItem(LOCAL_PREORDERS_KEY) ?? "null") as LocalPreorders | null;
+      if (parsed && Array.isArray(parsed.list)) return parsed;
+    } catch {
+      // Données illisibles : on repart de la précommande fermée.
+    }
+    return { enabled: false, depositPercent: PREORDER_CLOSED.depositPercent, list: [] };
+  }
+
+  function writePreorders(value: LocalPreorders): void {
+    storage.setItem(LOCAL_PREORDERS_KEY, JSON.stringify(value));
+  }
+
+  /** Mêmes règles que ie_preorder_capacity : produit épuisé, sans variantes, dans un achat en cours. */
+  function preorderCapacity(): Record<string, PreorderAvailability> {
+    const { list } = readPreorders();
+    const products = readSnapshot().products;
+    const result: Record<string, PreorderAvailability> = {};
+    for (const purchase of readPurchases()) {
+      if (!["ordered", "paid", "shipped", "customs"].includes(purchase.status)) continue;
+      for (const line of purchase.lines) {
+        if (!line.productId) continue;
+        const product = products.find((p) => p.id === line.productId);
+        if (!product || !product.active || product.stock !== 0 || hasVariants(product)) continue;
+        const current = result[line.productId] ?? { available: 0, expectedOn: null };
+        const expected = purchase.shipping?.expectedOn || null;
+        result[line.productId] = {
+          available: current.available + line.quantity,
+          expectedOn: !current.expectedOn ? expected : expected && expected < current.expectedOn ? expected : current.expectedOn,
+        };
+      }
+    }
+    for (const preorder of list) {
+      if (!["awaiting_deposit", "deposit_declared", "confirmed"].includes(preorder.status)) continue;
+      const entry = result[preorder.productId];
+      if (entry) entry.available = Math.max(0, entry.available - preorder.quantity);
+    }
+    return result;
+  }
+
+  function preorderInfoNow(): PreorderInfo {
+    const stored = readPreorders();
+    if (!stored.enabled) return { enabled: false, depositPercent: stored.depositPercent, products: {} };
+    const products = Object.fromEntries(Object.entries(preorderCapacity()).filter(([, value]) => value.available > 0));
+    return { enabled: true, depositPercent: stored.depositPercent, products };
+  }
+
+  function findPreorder(stored: LocalPreorders, reference: string): Preorder | undefined {
+    return stored.list.find((p) => p.reference === reference.trim().toUpperCase());
+  }
+
+  function readPromos(): PromoCode[] {
+    try {
+      const parsed: unknown = JSON.parse(storage.getItem(LOCAL_PROMO_KEY) ?? "[]");
+      return Array.isArray(parsed) ? (parsed as PromoCode[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writePromos(promos: PromoCode[]): void {
+    storage.setItem(LOCAL_PROMO_KEY, JSON.stringify(promos));
+  }
+
+  /** Code utilisable pour ce sous-total, sinon une erreur claire (mêmes règles que la base). */
+  function usablePromo(code: string, subtotal: Money): PromoCode {
+    const normalized = normalizeCode(code);
+    const promo = readPromos().find((p) => p.code === normalized);
+    const refusal = promoRefusal(normalized, now(), promo, subtotal.usd);
+    if (refusal || !promo) throw new StoreError("UNKNOWN", promoErrorMessage(refusal ?? "PROMO_INVALID"));
+    return promo;
+  }
+
   function restock(snapshot: StoreSnapshot, order: Order): void {
+    if (order.promoCode) {
+      const promos = readPromos();
+      const used = promos.find((p) => p.code === order.promoCode);
+      if (used) {
+        used.uses = Math.max(0, used.uses - 1);
+        writePromos(promos);
+      }
+    }
     for (const item of order.items) {
       const product = snapshot.products.find((p) => p.id === item.productId);
-      if (product) product.stock += item.quantity;
+      if (!product) continue;
+      const variant = item.variantId ? product.variants?.find((v) => v.id === item.variantId) : undefined;
+      if (variant) {
+        variant.stock += item.quantity;
+        syncStock(product);
+      } else {
+        product.stock += item.quantity;
+      }
     }
   }
 
@@ -405,10 +599,16 @@ export function createLocalBackend(
         if (!isValidQuantity(line.quantity)) {
           throw new StoreError("UNKNOWN", "Quantité invalide.");
         }
-        if (product.stock < line.quantity) {
+        const variant = hasVariants(product) ? activeVariants(product).find((v) => v.id === line.variantId) : undefined;
+        if (hasVariants(product) && !variant) {
+          throw new StoreError("VARIANT_REQUIRED", `Choisissez une taille ou une couleur pour « ${product.name} ».`);
+        }
+        const available = variant ? variant.stock : product.stock;
+        const label = variant ? `${product.name} — ${variant.label}` : product.name;
+        if (available < line.quantity) {
           throw new StoreError(
             "OUT_OF_STOCK",
-            `Stock insuffisant pour « ${product.name} » (${product.stock} disponible${product.stock > 1 ? "s" : ""}).`,
+            `Stock insuffisant pour « ${label} » (${available} disponible${available > 1 ? "s" : ""}).`,
           );
         }
       }
@@ -428,18 +628,403 @@ export function createLocalBackend(
         now: now(),
         random,
       });
+      if (input.promoCode?.trim()) {
+        const promo = usablePromo(input.promoCode, order.subtotal);
+        const discount = computeDiscount(promo, order.subtotal);
+        order.promoCode = promo.code;
+        order.discount = discount;
+        order.totals = {
+          usd: Math.round((order.subtotal.usd - discount.usd + order.delivery.usd) * 100) / 100,
+          cdf: order.subtotal.cdf - discount.cdf + order.delivery.cdf,
+        };
+        const promos = readPromos();
+        const stored = promos.find((p) => p.code === promo.code);
+        if (stored) stored.uses += 1;
+        writePromos(promos);
+      }
       for (let attempt = 0; attempt < 5 && findOrderIndex(orders, order.reference) !== -1; attempt += 1) {
         order.reference = generateOrderReference(now(), random);
       }
 
       for (const line of input.lines) {
         const product = snapshot.products.find((p) => p.id === line.productId);
-        if (product) product.stock -= line.quantity;
+        if (!product) continue;
+        const variant = line.variantId ? product.variants?.find((v) => v.id === line.variantId) : undefined;
+        if (variant) {
+          variant.stock -= line.quantity;
+          syncStock(product);
+        } else {
+          product.stock -= line.quantity;
+        }
       }
 
       writeSnapshot(snapshot);
       writeOrders([order, ...orders]);
       return order;
+    },
+
+    async customerCodeChannels() {
+      // Démonstration : les deux canaux sont simulés, le code est montré à l'écran.
+      return { sms: true, email: true };
+    },
+
+    async requestCustomerCode(phone: string, channel: CodeChannel = "sms") {
+      const key = phoneKey(phone);
+      if (key.length < 8) throw new StoreError("UNKNOWN", "Indiquez un numéro de téléphone valide.");
+      const accounts = readAccounts();
+      const email = accounts.emails?.[key];
+      if (channel === "email" && !email) {
+        throw new StoreError("UNKNOWN", "Aucune adresse e-mail n’est confirmée sur ce numéro. Demandez le code par SMS.");
+      }
+      const at = now();
+      const recent = (accounts.codes[key]?.issued ?? []).filter((t) => at.getTime() - new Date(t).getTime() < 3600_000);
+      if (recent.length >= 3) {
+        throw new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
+      }
+      const code = String(Math.floor(random() * 1_000_000)).padStart(6, "0");
+      accounts.codes[key] = {
+        code,
+        expiresAt: new Date(at.getTime() + 10 * 60_000).toISOString(),
+        attempts: 0,
+        issued: [...recent, at.toISOString()],
+      };
+      writeAccounts(accounts);
+      // Démonstration : aucun SMS ni e-mail n'est envoyé, le code est montré à l'écran.
+      return { channel: "demonstration" as const, demoCode: code, to: channel === "email" && email ? maskedEmail(email) : undefined };
+    },
+
+    async verifyCustomerCode(phone: string, code: string) {
+      const key = phoneKey(phone);
+      const accounts = readAccounts();
+      const entry = accounts.codes[key];
+      if (!entry || !entry.code || new Date(entry.expiresAt).getTime() <= now().getTime()) {
+        throw new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+      }
+      if (entry.attempts >= 5) throw new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+      if (entry.code !== code.trim()) {
+        entry.attempts += 1;
+        writeAccounts(accounts);
+        const left = Math.max(0, 5 - entry.attempts);
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      entry.code = "";
+      const token = newId().replace(/-/g, "") + newId().replace(/-/g, "");
+      const expiresAt = new Date(now().getTime() + 30 * 86_400_000).toISOString();
+      accounts.sessions[token] = { phoneKey: key, expiresAt };
+      writeAccounts(accounts);
+      return { token, phoneKey: key, expiresAt };
+    },
+
+    async loadCustomerAccount(token: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const orders = readOrders()
+        .filter((order) => phoneKey(order.customer.phone) === key)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 50);
+      return { phoneKey: key, email: accounts.emails?.[key] ?? null, orders, addresses: accounts.addresses[key] ?? [] };
+    },
+
+    async saveCustomerAddress(token: string, draft: SavedAddressDraft) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const communes = readSnapshot().zones.filter((z) => z.active).flatMap((z) => z.communes);
+      const problem = validateAddress(draft, communes);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const list = accounts.addresses[key] ?? [];
+      const fields = { label: draft.label.trim(), commune: draft.commune.trim(), address: draft.address.trim() };
+      let saved: SavedAddress;
+      if (draft.id) {
+        const index = list.findIndex((a) => a.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Adresse introuvable.");
+        saved = { ...list[index], ...fields };
+        list[index] = saved;
+      } else {
+        if (list.length >= MAX_ADDRESSES) throw new StoreError("UNKNOWN", `${MAX_ADDRESSES} adresses au plus.`);
+        saved = { id: newId(), ...fields };
+        list.push(saved);
+      }
+      accounts.addresses[key] = list;
+      writeAccounts(accounts);
+      return saved;
+    },
+
+    async deleteCustomerAddress(token: string, id: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      accounts.addresses[key] = (accounts.addresses[key] ?? []).filter((a) => a.id !== id);
+      writeAccounts(accounts);
+    },
+
+    async signOutCustomer(token: string) {
+      const accounts = readAccounts();
+      delete accounts.sessions[token];
+      writeAccounts(accounts);
+    },
+
+    async requestEmailLink(token: string, email: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const clean = email.trim().toLowerCase();
+      if (!isValidEmail(clean)) throw new StoreError("UNKNOWN", "Indiquez une adresse e-mail valide.");
+      const code = String(Math.floor(random() * 1_000_000)).padStart(6, "0");
+      accounts.links = { ...accounts.links, [key]: { code, email: clean, expiresAt: new Date(now().getTime() + 10 * 60_000).toISOString(), attempts: 0 } };
+      writeAccounts(accounts);
+      return { channel: "demonstration" as const, demoCode: code, to: maskedEmail(clean) };
+    },
+
+    async confirmCustomerEmail(token: string, code: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const entry = accounts.links?.[key];
+      if (!entry || !entry.code || new Date(entry.expiresAt).getTime() <= now().getTime()) {
+        throw new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+      }
+      if (entry.attempts >= 5) throw new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+      if (entry.code !== code.trim()) {
+        entry.attempts += 1;
+        writeAccounts(accounts);
+        const left = Math.max(0, 5 - entry.attempts);
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      entry.code = "";
+      accounts.emails = { ...accounts.emails, [key]: entry.email };
+      writeAccounts(accounts);
+      return { email: entry.email };
+    },
+
+    async previewPromo(code: string, subtotal: Money) {
+      const promo = usablePromo(code, subtotal);
+      return { code: promo.code, kind: promo.kind, percent: promo.percent, discount: computeDiscount(promo, subtotal) };
+    },
+
+    async listPromoCodes() {
+      return readPromos();
+    },
+
+    async savePromoCode(draft: PromoDraft) {
+      const problem = validatePromoDraft(draft);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const promos = readPromos();
+      const index = promos.findIndex((p) => p.code === draft.code);
+      const saved: PromoCode = {
+        ...draft,
+        percent: draft.kind === "percent" ? draft.percent : null,
+        amount: draft.kind === "amount" ? draft.amount : null,
+        note: draft.note.trim(),
+        uses: index === -1 ? 0 : promos[index].uses,
+      };
+      if (index === -1) promos.unshift(saved);
+      else promos[index] = saved;
+      writePromos(promos);
+      return saved;
+    },
+
+    async deletePromoCode(code: string) {
+      writePromos(readPromos().filter((p) => p.code !== code));
+    },
+
+    async notifyChannels() {
+      // Démonstration : aucun envoi automatique, l'équipe garde WhatsApp ou SMS depuis son téléphone.
+      return { enabled: false, sms: false, email: false };
+    },
+
+    async notifyCustomer() {
+      throw new StoreError("UNKNOWN", "En démonstration, rien n’est envoyé. Utilisez WhatsApp ou SMS depuis votre téléphone.");
+    },
+
+    async preorderInfo() {
+      return preorderInfoNow();
+    },
+
+    async placePreorder(input: PreorderInput) {
+      const stored = readPreorders();
+      if (!stored.enabled) throw new StoreError("UNKNOWN", "La précommande n’est pas ouverte pour le moment.");
+      const errors = validateCustomer({ ...input.customer });
+      if (Object.keys(errors).length > 0) throw new StoreError("INVALID_CUSTOMER", "Vérifiez vos coordonnées.");
+      if (!zoneForCommune(readSnapshot().zones, input.customer.commune.trim())) {
+        throw new StoreError("UNKNOWN_COMMUNE", "Cette commune n’est pas encore desservie.");
+      }
+      if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 20) throw new StoreError("UNKNOWN", "Quantité invalide.");
+      const product = readSnapshot().products.find((p) => p.id === input.productId);
+      const capacity = preorderCapacity()[input.productId];
+      if (!product || !capacity) throw new StoreError("UNKNOWN", "Ce produit ne peut pas être précommandé.");
+      if (capacity.available < input.quantity) {
+        throw new StoreError("UNKNOWN", preorderErrorMessage(`PREORDER_LIMIT:${capacity.available}`) ?? "Quantité trop grande.");
+      }
+      const total = { usd: Math.round(product.price.usd * input.quantity * 100) / 100, cdf: product.price.cdf * input.quantity };
+      const preorder: Preorder = {
+        reference: generateOrderReference(now(), random).replace(/^IE-/, "PR-"),
+        createdAt: now().toISOString(),
+        status: "awaiting_deposit",
+        productId: product.id,
+        productName: product.name,
+        quantity: input.quantity,
+        total,
+        deposit: depositFor(total, stored.depositPercent),
+        depositPercent: stored.depositPercent,
+        paymentMethod: input.paymentMethod,
+        expectedOn: capacity.expectedOn,
+        orderReference: null,
+        customer: {
+          name: input.customer.name.trim(),
+          phone: input.customer.phone.trim(),
+          commune: input.customer.commune.trim(),
+          address: input.customer.address.trim(),
+        },
+      };
+      writePreorders({ ...stored, list: [preorder, ...stored.list] });
+      return preorder;
+    },
+
+    async trackPreorder(reference: string, phone: string) {
+      const found = findPreorder(readPreorders(), reference);
+      return found && phoneKey(found.customer.phone) === phoneKey(phone) && phoneKey(phone).length >= 8 ? found : null;
+    },
+
+    async declareDeposit(reference: string, phone: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found || phoneKey(found.customer.phone) !== phoneKey(phone) || found.status !== "awaiting_deposit") {
+        throw new StoreError("UNKNOWN", "Cette précommande ne peut pas être mise à jour.");
+      }
+      found.status = "deposit_declared";
+      writePreorders(stored);
+      return found;
+    },
+
+    async adminPreorders() {
+      return readPreorders().list;
+    },
+
+    async setPreorderStatus(reference: string, status: "confirmed" | "cancelled", note?: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found) throw new StoreError("NOT_FOUND", "Précommande introuvable.");
+      if (found.status === "converted" || found.status === "cancelled") {
+        throw new StoreError("UNKNOWN", preorderErrorMessage("PREORDER_LOCKED") ?? "");
+      }
+      found.status = status;
+      if (note?.trim()) found.adminNote = note.trim();
+      writePreorders(stored);
+      return found;
+    },
+
+    async convertPreorder(reference: string) {
+      const stored = readPreorders();
+      const found = findPreorder(stored, reference);
+      if (!found) throw new StoreError("NOT_FOUND", "Précommande introuvable.");
+      if (found.status !== "confirmed") throw new StoreError("UNKNOWN", preorderErrorMessage("PREORDER_NOT_CONFIRMED") ?? "");
+      const order = await this.placeOrder({
+        customer: found.customer,
+        lines: [{ productId: found.productId, quantity: found.quantity }],
+        paymentMethod: found.paymentMethod,
+      });
+      const rest = { usd: Math.round((order.totals.usd - found.deposit.usd) * 100) / 100, cdf: order.totals.cdf - found.deposit.cdf };
+      const updated = await this.setOrderStatus(
+        order.reference,
+        "preparing",
+        `Précommande ${found.reference} : acompte de ${found.deposit.usd} USD (${found.deposit.cdf} FC) reçu. Reste à payer : ${rest.usd} USD (${rest.cdf} FC), livraison comprise.`,
+      );
+      const after = readPreorders();
+      const again = findPreorder(after, reference);
+      if (again) {
+        again.status = "converted";
+        again.orderReference = order.reference;
+        writePreorders(after);
+      }
+      return updated;
+    },
+
+    async savePreorderSettings(enabled: boolean, depositPercent: number) {
+      if (!Number.isInteger(depositPercent) || depositPercent < 10 || depositPercent > 100) {
+        throw new StoreError("UNKNOWN", "L’acompte va de 10 à 100 %.");
+      }
+      writePreorders({ ...readPreorders(), enabled, depositPercent });
+      return preorderInfoNow();
+    },
+
+    async reviewSummaries() {
+      const result: Record<string, ReviewSummary> = {};
+      const byProduct = new Map<string, number[]>();
+      for (const review of readReviews().filter((r) => r.status === "published")) {
+        byProduct.set(review.productId, [...(byProduct.get(review.productId) ?? []), review.rating]);
+      }
+      for (const [id, ratings] of byProduct) result[id] = summarize(ratings);
+      return result;
+    },
+
+    async productReviews(productId: string) {
+      const shown = readReviews()
+        .filter((r) => r.productId === productId && r.status === "published")
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return {
+        ...summarize(shown.map((r) => r.rating)),
+        reviews: shown.slice(0, 20).map(({ rating, body, author, createdAt }) => ({ rating, body, author, createdAt })),
+      };
+    },
+
+    async reviewableProducts(reference: string, phone: string) {
+      const order = deliveredOrder(reference, phone);
+      if (!order || order.status !== "delivered") return [];
+      const done = new Set(readReviews().filter((r) => r.reference === order.reference).map((r) => r.productId));
+      const seen = new Map<string, string>();
+      for (const item of order.items) {
+        if (!done.has(item.productId) && !seen.has(item.productId)) seen.set(item.productId, item.name.split(" — ")[0]);
+      }
+      return [...seen].map(([productId, name]) => ({ productId, name })).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    },
+
+    async submitReview(input: ReviewInput) {
+      const problem = validateReview(input);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const order = deliveredOrder(input.reference, input.phone);
+      if (!order) throw new StoreError("NOT_FOUND", "Commande introuvable. Vérifiez la référence et le numéro.");
+      if (order.status !== "delivered") throw new StoreError("UNKNOWN", "Vous pourrez donner votre avis une fois la commande livrée.");
+      const item = order.items.find((i) => i.productId === input.productId);
+      if (!item) throw new StoreError("UNKNOWN", "Ce produit ne fait pas partie de la commande.");
+      const reviews = readReviews();
+      if (reviews.some((r) => r.reference === order.reference && r.productId === input.productId)) {
+        throw new StoreError("UNKNOWN", "Vous avez déjà donné votre avis sur ce produit. Merci !");
+      }
+      reviews.unshift({
+        id: newId(),
+        productId: input.productId,
+        productName: item.name.split(" — ")[0],
+        reference: order.reference,
+        phoneKey: phoneKey(order.customer.phone),
+        rating: input.rating,
+        body: input.body.trim(),
+        author: reviewAuthor(order.customer.name),
+        status: "pending",
+        createdAt: now().toISOString(),
+      });
+      writeReviews(reviews);
+    },
+
+    async adminReviews(status?: ReviewStatus) {
+      return readReviews()
+        .filter((r) => !status || r.status === status)
+        .map((review) => {
+          const { phoneKey: _hidden, ...visible } = review;
+          void _hidden;
+          return visible;
+        });
+    },
+
+    async moderateReview(id: string, status: ReviewStatus) {
+      const reviews = readReviews();
+      const review = reviews.find((r) => r.id === id);
+      if (!review) throw new StoreError("NOT_FOUND", "Avis introuvable.");
+      review.status = status;
+      writeReviews(reviews);
+    },
+
+    async removeCustomerEmail(token: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      if (accounts.emails) delete accounts.emails[key];
+      writeAccounts(accounts);
     },
 
     async trackOrder(reference, phone) {
@@ -597,12 +1182,76 @@ export function createLocalBackend(
       const snapshot = readSnapshot();
       const product = snapshot.products.find((p) => p.id === productId);
       if (!product) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      if (hasVariants(product)) {
+        throw new StoreError("UNKNOWN", "Ce produit a des tailles ou des couleurs : réglez le stock de chacune.");
+      }
       if (product.stock + delta < 0) {
         throw new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
       }
       product.stock += delta;
       writeSnapshot(snapshot);
       return product.stock;
+    },
+
+    async listAuditLog() {
+      return [];
+    },
+
+    async logAdminSignIn() {
+      // Démonstration locale : pas de journal (il fonctionne avec la base en ligne).
+    },
+
+    async saveVariant(productId: string, draft: VariantDraft) {
+      const label = draft.label.trim();
+      if (label.length < 1 || label.length > 60) throw new StoreError("UNKNOWN", "Donnez un libellé (60 caractères au plus).");
+      const snapshot = readSnapshot();
+      const product = snapshot.products.find((p) => p.id === productId);
+      if (!product) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      const variants = product.variants ?? [];
+      if (variants.some((v) => v.label.toLowerCase() === label.toLowerCase() && v.id !== draft.id)) {
+        throw new StoreError("UNKNOWN", "Ce produit a déjà une variante avec ce libellé.");
+      }
+      const fields = {
+        label,
+        size: draft.size?.trim() || undefined,
+        color: draft.color?.trim() || undefined,
+        sort: draft.sort,
+        active: draft.active,
+      };
+      let saved: ProductVariant;
+      if (draft.id) {
+        const index = variants.findIndex((v) => v.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Variante introuvable.");
+        saved = { ...variants[index], ...fields };
+        variants[index] = saved;
+      } else {
+        let n = variants.length + 1;
+        while (variants.some((v) => v.id === `${product.id}-v${n}`)) n += 1;
+        saved = { id: `${product.id}-v${n}`, stock: 0, ...fields };
+        variants.push(saved);
+      }
+      product.variants = variants;
+      syncStock(product);
+      writeSnapshot(snapshot);
+      return saved;
+    },
+
+    async adjustVariantStock(variantId: string, delta: number, reason: StockReason) {
+      if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100000) {
+        throw new StoreError("UNKNOWN", "Quantité invalide.");
+      }
+      if (reason !== "restock" && reason !== "correction") {
+        throw new StoreError("UNKNOWN", "Motif invalide.");
+      }
+      const snapshot = readSnapshot();
+      const product = snapshot.products.find((p) => p.variants?.some((v) => v.id === variantId));
+      const variant = product?.variants?.find((v) => v.id === variantId);
+      if (!product || !variant) throw new StoreError("NOT_FOUND", "Variante introuvable.");
+      if (variant.stock + delta < 0) throw new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
+      variant.stock += delta;
+      syncStock(product);
+      writeSnapshot(snapshot);
+      return variant.stock;
     },
 
     async uploadImage(file: Blob) {

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
+import { CatalogueBrowser } from "@/components/catalogue-browser";
 import { ProductGrid } from "@/components/product-grid";
 import { categories } from "@/lib/site";
 
@@ -42,7 +44,7 @@ export default async function CategoryPage({
 
       <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight">{category.label}</h1>
+          <h1 className="text-section">{category.label}</h1>
           <p className="mt-1 text-sm text-muted">{category.description}</p>
         </div>
       </div>
@@ -69,7 +71,9 @@ export default async function CategoryPage({
         ))}
       </div>
 
-      <ProductGrid category={category.slug} />
+      <Suspense fallback={<ProductGrid category={category.slug} />}>
+        <CatalogueBrowser category={category.slug} />
+      </Suspense>
     </section>
   );
 }

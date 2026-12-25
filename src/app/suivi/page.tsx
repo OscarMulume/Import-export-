@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export default function SuiviPage() {
   return (
     <section className="container-page py-10">
-      <h1 className="text-3xl font-semibold tracking-tight">Suivi de commande</h1>
+      <h1 className="text-section">Suivi de commande</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted">
         Saisissez la référence reçue lors de la commande et le numéro de téléphone utilisé pour
         commander.

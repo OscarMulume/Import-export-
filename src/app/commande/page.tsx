@@ -13,7 +13,7 @@ export default function CommandePage() {
 
   return (
     <section className="container-page py-10">
-      <h1 className="text-3xl font-semibold tracking-tight">Commande</h1>
+      <h1 className="text-section">Commande</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted">
         Sans compte : indiquez vos coordonnées et votre commune à Kinshasa, choisissez un moyen de
         paiement, puis validez. Les frais de livraison sont affichés avant validation.

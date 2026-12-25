@@ -13,6 +13,10 @@ import { SettingsPanel, ZonesPanel } from "./settings-panels";
 import { ShowcasePanel } from "./showcase-panel";
 import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
+import { JournalPanel } from "./journal-panel";
+import { PreordersPanel } from "./preorders-panel";
+import { PromoCodesPanel } from "./promo-codes-panel";
+import { ReviewsPanel } from "./reviews-panel";
 import { TeamPanel } from "./team-panel";
 import { SecondFactorChallenge, SecondFactorSetup } from "./second-factor";
 
@@ -22,11 +26,15 @@ type Tab =
   | "produits"
   | "vitrine"
   | "discussions"
+  | "avis"
+  | "promo"
+  | "precommandes"
   | "fournisseurs"
   | "achats"
   | "livraison"
   | "reglages"
-  | "equipe";
+  | "equipe"
+  | "journal";
 
 type Espace = "site" | "code";
 
@@ -37,11 +45,15 @@ const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "produits", label: "Produits et stock" },
   { id: "vitrine", label: "Vitrine" },
   { id: "discussions", label: "Discussions" },
+  { id: "avis", label: "Avis clients" },
+  { id: "promo", label: "Codes promo" },
+  { id: "precommandes", label: "Précommandes" },
   { id: "fournisseurs", label: "Fournisseurs" },
   { id: "achats", label: "Achats en Chine" },
   { id: "livraison", label: "Livraison" },
   { id: "reglages", label: "Paiements et réglages" },
   { id: "equipe", label: "Équipe et rôles", ownerOnly: true },
+  { id: "journal", label: "Journal", ownerOnly: true },
 ];
 
 function GoogleSignIn({ onError }: { onError: (message: string) => void }) {
@@ -239,6 +251,12 @@ export function AdminApp() {
     }
   }, [backend]);
 
+  // Traçabilité : chaque connexion d'un membre de l'équipe est notée dans le journal (une fois par 10 minutes).
+  const signedInAdmin = Boolean(session?.isAdmin);
+  useEffect(() => {
+    if (signedInAdmin) void backend().logAdminSignIn();
+  }, [backend, signedInAdmin]);
+
   useEffect(() => {
     queueMicrotask(() => void loadSession());
   }, [loadSession]);
@@ -373,11 +391,15 @@ export function AdminApp() {
             {tab === "produits" ? <ProductsPanel /> : null}
             {tab === "vitrine" ? <ShowcasePanel /> : null}
             {tab === "discussions" ? <ChatPanel /> : null}
+            {tab === "avis" ? <ReviewsPanel /> : null}
+            {tab === "promo" ? <PromoCodesPanel /> : null}
+            {tab === "precommandes" ? <PreordersPanel isOwner={isOwner} /> : null}
             {tab === "fournisseurs" ? <SuppliersPanel /> : null}
             {tab === "achats" ? <PurchasesPanel /> : null}
             {tab === "livraison" ? <ZonesPanel /> : null}
             {tab === "reglages" ? <SettingsPanel isOwner={isOwner} /> : null}
             {tab === "equipe" && isOwner ? <TeamPanel /> : null}
+            {tab === "journal" && isOwner ? <JournalPanel /> : null}
           </div>
         </>
       )}

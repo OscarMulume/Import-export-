@@ -26,6 +26,7 @@ export function ProductVisual({
           src={product.imageUrl}
           alt={product.name}
           loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : "auto"}
           decoding="async"
           className="h-full w-full object-cover"
         />

@@ -1,7 +1,19 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Product } from "../catalogue";
+import type { Product, ProductVariant } from "../catalogue";
+import type { CodeChannel, SavedAddress, SavedAddressDraft } from "../customer-account";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
+import type { Money } from "../money";
+import {
+  isPreorderStatus,
+  PREORDER_CLOSED,
+  preorderErrorMessage,
+  type Preorder,
+  type PreorderInfo,
+  type PreorderInput,
+} from "../preorder";
+import { normalizeCode, promoErrorMessage, validatePromoDraft, type PromoCode, type PromoDraft } from "../promo-codes";
+import { isReviewStatus, type ReviewInput, type ReviewStatus, type ReviewSummary } from "../reviews";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import { isValidReleaseHours } from "../stock-release";
 import {
@@ -46,10 +58,13 @@ import {
   type PlaceOrderInput,
   type ProductDraft,
   type StockReason,
+  type VariantDraft,
+  type AuditEntry,
   type StoreBackend,
   type StoreSettings,
   type StoreSnapshot,
   type TeamMember,
+  type NotifyChannelResult,
 } from "./types";
 
 export const PRODUCT_IMAGES_BUCKET = "ie-produits";
@@ -117,6 +132,95 @@ function mapChatThreadRow(row: Row): ChatThread {
   };
 }
 
+function mapPreorderInfo(row: Row): PreorderInfo {
+  const products: PreorderInfo["products"] = {};
+  for (const [id, value] of Object.entries((row.products ?? {}) as Record<string, Row>)) {
+    products[id] = { available: Math.floor(num(value.available)), expectedOn: str(value.expectedOn) || null };
+  }
+  return { enabled: row.enabled === true, depositPercent: Math.floor(num(row.depositPercent)) || 30, products };
+}
+
+function mapPreorder(row: Row): Preorder {
+  const customer = (row.customer ?? {}) as Row;
+  const method = str(row.paymentMethod);
+  return {
+    reference: str(row.reference),
+    createdAt: str(row.createdAt),
+    status: isPreorderStatus(row.status) ? row.status : "awaiting_deposit",
+    productId: str(row.productId),
+    productName: str(row.productName),
+    quantity: Math.floor(num(row.quantity)),
+    total: money(row.total),
+    deposit: money(row.deposit),
+    depositPercent: Math.floor(num(row.depositPercent)),
+    paymentMethod: (["mpesa", "airtel", "orange", "afrimoney"].includes(method) ? method : "mpesa") as Preorder["paymentMethod"],
+    expectedOn: str(row.expectedOn) || null,
+    orderReference: str(row.orderReference) || null,
+    customer: { name: str(customer.name), phone: str(customer.phone), commune: str(customer.commune), address: str(customer.address) },
+    adminNote: str(row.adminNote) || undefined,
+  };
+}
+
+function mapPromoRow(row: Row): PromoCode {
+  return {
+    code: str(row.code),
+    kind: row.kind === "amount" ? "amount" : "percent",
+    percent: row.percent === null || row.percent === undefined ? null : num(row.percent),
+    amount: row.amount_usd === null || row.amount_usd === undefined ? null : { usd: num(row.amount_usd), cdf: num(row.amount_cdf) },
+    minSubtotalUsd: num(row.min_subtotal_usd),
+    startsAt: str(row.starts_at) || null,
+    endsAt: str(row.ends_at) || null,
+    maxUses: row.max_uses === null || row.max_uses === undefined ? null : num(row.max_uses),
+    uses: num(row.uses),
+    active: row.active !== false,
+    note: str(row.note),
+  };
+}
+
+/** Appel de la fonction Edge customer-code (envoi des codes par SMS ou e-mail). */
+async function callCustomerCode(payload: Record<string, unknown>): Promise<{ response: Response; body: Record<string, unknown> }> {
+  const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+  const key = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "").trim();
+  if (!base || !key) throw codeRequestError("LOGIN_UNAVAILABLE");
+  let response: Response;
+  try {
+    response = await fetch(`${base}/functions/v1/customer-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: key, Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+  }
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  return { response, body };
+}
+
+/** Message clair pour chaque refus de la fonction customer-code. */
+export function codeRequestError(error: unknown): StoreError {
+  switch (error) {
+    case "TOO_MANY_CODES":
+      return new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
+    case "INVALID_PHONE":
+      return new StoreError("UNKNOWN", "Indiquez un numéro congolais valide, par exemple 081 234 5678.");
+    case "INVALID_EMAIL":
+      return new StoreError("UNKNOWN", "Indiquez une adresse e-mail valide.");
+    case "NO_EMAIL":
+      return new StoreError("UNKNOWN", "Aucune adresse e-mail n’est confirmée sur ce numéro. Demandez le code par SMS.");
+    case "SESSION_EXPIRED":
+      return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+    case "CHANNEL_UNAVAILABLE":
+      return new StoreError("LOGIN_UNAVAILABLE", "Ce moyen d’envoi n’est pas encore ouvert. Essayez l’autre.");
+    case "SEND_FAILED":
+      return new StoreError("UNKNOWN", "Le code n’a pas pu partir. Réessayez dans un instant.");
+    default:
+      return new StoreError(
+        "LOGIN_UNAVAILABLE",
+        "La connexion par code n’est pas encore ouverte. Vous pouvez commander sans compte et suivre votre commande avec sa référence.",
+      );
+  }
+}
+
 export function mapCustomerChat(value: unknown): CustomerChat | null {
   if (!isRecord(value) || !isRecord(value.thread)) return null;
   const t = value.thread;
@@ -163,6 +267,34 @@ export function mapProductRow(row: Row): Product {
     demo: row.demo === true,
     tone: { from: str(row.tone_from) || "#334155", to: str(row.tone_to) || "#0ea5e9" },
   };
+}
+
+export function mapVariantRow(row: Row): ProductVariant {
+  return {
+    id: str(row.id),
+    label: str(row.label),
+    size: str(row.size) || undefined,
+    color: str(row.color) || undefined,
+    stock: Math.max(0, Math.floor(num(row.stock))),
+    active: row.active === true,
+    sort: Math.floor(num(row.sort)),
+  };
+}
+
+/** Rattache les variantes à leur produit (sans la table, migration pas encore appliquée : aucune variante). */
+export function withVariants(products: Product[], rows: Row[]): Product[] {
+  if (rows.length === 0) return products;
+  const byProduct = new Map<string, ProductVariant[]>();
+  for (const row of rows) {
+    const list = byProduct.get(str(row.product_id)) ?? [];
+    list.push(mapVariantRow(row));
+    byProduct.set(str(row.product_id), list);
+  }
+  return products.map((product) => (byProduct.has(product.id) ? { ...product, variants: byProduct.get(product.id) } : product));
+}
+
+export function mapAddressRow(row: Row): SavedAddress {
+  return { id: str(row.id), label: str(row.label), commune: str(row.commune), address: str(row.address) };
 }
 
 export function mapZoneRow(row: Row): DeliveryZone {
@@ -268,6 +400,7 @@ export function mapOrderJson(value: unknown): Order {
       lineTotal: money(item.lineTotal),
     })),
     subtotal: money(o.subtotal),
+    ...(o.promoCode ? { promoCode: str(o.promoCode), discount: money(o.discount) } : {}),
     delivery: money(o.delivery),
     totals: money(o.totals),
     paymentMethod: isPaymentMethodId(method) ? method : "cash",
@@ -305,6 +438,9 @@ export function mapOrderRow(row: Row): Order {
         lineTotal: { usd: num(item.line_usd), cdf: num(item.line_cdf) },
       })),
     subtotal: { usd: num(row.subtotal_usd), cdf: num(row.subtotal_cdf) },
+    ...(row.promo_code
+      ? { promoCode: str(row.promo_code), discount: { usd: num(row.discount_usd), cdf: num(row.discount_cdf) } }
+      : {}),
     delivery: { usd: num(row.delivery_usd), cdf: num(row.delivery_cdf) },
     totals: { usd: num(row.total_usd), cdf: num(row.total_cdf) },
     paymentMethod: isPaymentMethodId(method) ? method : "cash",
@@ -395,6 +531,34 @@ export function toStoreError(error: unknown): StoreError {
       name ? `Stock insuffisant pour « ${name} ». Réduisez la quantité.` : "Stock insuffisant.",
     );
   }
+  if (/VARIANT_REQUIRED:?(.*)/.test(message)) {
+    const name = message.split("VARIANT_REQUIRED:")[1]?.trim();
+    return new StoreError(
+      "VARIANT_REQUIRED",
+      name ? `Choisissez une taille ou une couleur pour « ${name} ».` : "Choisissez une taille ou une couleur.",
+    );
+  }
+  if (message.includes("SESSION_EXPIRED"))
+    return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+  const preorder = preorderErrorMessage(message);
+  if (preorder) return new StoreError("UNKNOWN", preorder);
+  if (/PROMO_[A-Z_]+/.test(message)) {
+    return new StoreError("UNKNOWN", promoErrorMessage(message.match(/PROMO_[A-Z_]+(:[\d.]+)?/)?.[0] ?? "PROMO_INVALID"));
+  }
+  if (message.includes("NOT_DELIVERED")) return new StoreError("UNKNOWN", "Vous pourrez donner votre avis une fois la commande livrée.");
+  if (message.includes("ALREADY_REVIEWED")) return new StoreError("UNKNOWN", "Vous avez déjà donné votre avis sur ce produit. Merci !");
+  if (message.includes("NOT_IN_ORDER")) return new StoreError("UNKNOWN", "Ce produit ne fait pas partie de la commande.");
+  if (message.includes("INVALID_RATING")) return new StoreError("UNKNOWN", "Choisissez une note de 1 à 5 étoiles.");
+  if (message.includes("REVIEW_TOO_LONG")) return new StoreError("UNKNOWN", "1000 caractères au plus.");
+  if (message.includes("CODE_EXPIRED")) return new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+  if (message.includes("CODE_LOCKED")) return new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+  if (message.includes("INVALID_CODE")) return new StoreError("INVALID_CODE", "Tapez les 6 chiffres du code reçu.");
+  if (message.includes("TOO_MANY_ADDRESSES")) return new StoreError("UNKNOWN", "5 adresses au plus. Supprimez-en une d’abord.");
+  if (message.includes("INVALID_LABEL")) return new StoreError("UNKNOWN", "Donnez un nom à l’adresse (Maison, Bureau…).");
+  if (message.includes("USE_VARIANT_STOCK"))
+    return new StoreError("UNKNOWN", "Ce produit a des tailles ou des couleurs : réglez le stock de chacune.");
+  if (message.includes("DUPLICATE_VARIANT")) return new StoreError("UNKNOWN", "Ce produit a déjà une variante avec ce libellé.");
+  if (message.includes("NEGATIVE_STOCK")) return new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
   if (message.includes("PRODUCT_UNAVAILABLE"))
     return new StoreError("PRODUCT_UNAVAILABLE", "Un article n’est plus disponible. Mettez à jour votre panier.");
   if (message.includes("UNKNOWN_COMMUNE"))
@@ -490,6 +654,23 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     }
   }
 
+  /** Appel de la fonction Edge order-notify avec le jeton de connexion du membre de l'équipe. */
+  async function callOrderNotify(payload: Record<string, unknown>): Promise<{ response: Response; body: Row }> {
+    const { data } = await client.auth.getSession();
+    const token = data.session?.access_token ?? anonKey;
+    let response: Response;
+    try {
+      response = await fetch(`${url.replace(/\/$/, "")}/functions/v1/order-notify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: anonKey, Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+    }
+    return { response, body: (await response.json().catch(() => ({}))) as Row };
+  }
+
   function returnUrl(): string | undefined {
     if (typeof window === "undefined") return undefined;
     return `${window.location.origin}${window.location.pathname}`;
@@ -524,16 +705,17 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async loadSnapshot(): Promise<StoreSnapshot> {
       await releaseExpiredOrders();
-      const [products, zones, settings, slides] = await Promise.all([
+      const [products, zones, settings, slides, variants] = await Promise.all([
         client.from("ie_products").select("*").order("sort").order("name"),
         client.from("ie_delivery_zones").select("*").order("sort"),
         client.from("ie_settings").select("*").eq("id", 1).maybeSingle(),
         client.from("ie_promo_slides").select("*").order("position").limit(50),
+        client.from("ie_product_variants").select("*").order("sort").limit(2000),
       ]);
       const error = products.error ?? zones.error ?? settings.error;
       if (error) throw toStoreError(error);
       return {
-        products: (products.data ?? []).map(mapProductRow),
+        products: withVariants((products.data ?? []).map(mapProductRow), variants.error ? [] : ((variants.data ?? []) as Row[])),
         // Sans la table (migration pas encore appliquée), la boutique marche sans carrousel.
         slides: slides.error ? [] : (slides.data ?? []).map(mapSlideRow),
         zones: (zones.data ?? []).map(mapZoneRow),
@@ -551,11 +733,90 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           commune: input.customer.commune.trim(),
           address: input.customer.address.trim(),
           notes: input.customer.notes?.trim() || null,
+          promoCode: input.promoCode ? normalizeCode(input.promoCode) : null,
         },
-        p_items: input.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
+        p_items: input.lines.map((line) =>
+          line.variantId
+            ? { productId: line.productId, quantity: line.quantity, variantId: line.variantId }
+            : { productId: line.productId, quantity: line.quantity },
+        ),
         p_payment_method: input.paymentMethod,
       });
       return mapOrderJson(data);
+    },
+
+    async customerCodeChannels() {
+      try {
+        const { response, body } = await callCustomerCode({ action: "channels" });
+        if (!response.ok) return { sms: false, email: false };
+        return { sms: body.sms === true, email: body.email === true };
+      } catch {
+        return { sms: false, email: false };
+      }
+    },
+
+    async requestCustomerCode(phone: string, channel: CodeChannel = "sms") {
+      const { response, body } = await callCustomerCode({ phone: phone.trim(), channel });
+      if (response.ok && body.sent) return { channel, to: typeof body.to === "string" ? body.to : undefined };
+      throw codeRequestError(body.error);
+    },
+
+    async requestEmailLink(token: string, email: string) {
+      const { response, body } = await callCustomerCode({ action: "link-email", token, email: email.trim() });
+      if (response.ok && body.sent) return { channel: "email" as const, to: typeof body.to === "string" ? body.to : undefined };
+      throw codeRequestError(body.error);
+    },
+
+    async confirmCustomerEmail(token: string, code: string) {
+      const data = await rpc<Row>("ie_customer_confirm_email", { p_token: token, p_code: code.trim() });
+      if (data.error === "INVALID_CODE") {
+        const left = Math.max(0, Math.floor(num(data.attemptsLeft)));
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      return { email: str(data.email) };
+    },
+
+    async removeCustomerEmail(token: string) {
+      await rpc<unknown>("ie_customer_remove_email", { p_token: token });
+    },
+
+    async verifyCustomerCode(phone: string, code: string) {
+      const data = await rpc<Row>("ie_customer_verify_code", { p_phone: phone.trim(), p_code: code.trim() });
+      if (data.error === "INVALID_CODE") {
+        const left = Math.max(0, Math.floor(num(data.attemptsLeft)));
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      return { token: str(data.token), phoneKey: str(data.phoneKey), expiresAt: str(data.expiresAt) };
+    },
+
+    async loadCustomerAccount(token: string) {
+      const data = await rpc<Row>("ie_customer_account", { p_token: token });
+      return {
+        phoneKey: str(data.phoneKey),
+        email: typeof data.email === "string" && data.email ? data.email : null,
+        orders: (Array.isArray(data.orders) ? data.orders : []).map(mapOrderJson),
+        addresses: (Array.isArray(data.addresses) ? (data.addresses as Row[]) : []).map(mapAddressRow),
+      };
+    },
+
+    async saveCustomerAddress(token: string, draft: SavedAddressDraft) {
+      return mapAddressRow(
+        await rpc<Row>("ie_customer_save_address", {
+          p_token: token,
+          p_id: draft.id ?? null,
+          p_label: draft.label.trim(),
+          p_commune: draft.commune.trim(),
+          p_address: draft.address.trim(),
+        }),
+      );
+    },
+
+    async deleteCustomerAddress(token: string, id: string) {
+      await rpc<unknown>("ie_customer_delete_address", { p_token: token, p_id: id });
+    },
+
+    async signOutCustomer(token: string) {
+      await rpc<unknown>("ie_customer_sign_out", { p_token: token });
     },
 
     async trackOrder(reference, phone) {
@@ -694,6 +955,241 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async adjustStock(productId: string, delta: number, reason: StockReason, note?: string) {
       return rpc<number>("ie_adjust_stock", {
         p_product_id: productId,
+        p_delta: delta,
+        p_reason: reason,
+        p_note: note?.trim() || null,
+      });
+    },
+
+    async listAuditLog() {
+      const { data, error } = await client.from("ie_audit_log").select("*").order("at", { ascending: false }).limit(300);
+      // Sans la table (migration pas encore appliquée), le journal est simplement vide.
+      if (error) return [];
+      return ((data ?? []) as Row[]).map((row) => ({
+        id: Math.floor(num(row.id)),
+        at: str(row.at),
+        actor: str(row.actor),
+        action: (["insert", "update", "delete", "sign_in"].includes(str(row.action)) ? str(row.action) : "update") as AuditEntry["action"],
+        entity: str(row.entity),
+        entityId: str(row.entity_id) || null,
+        changes: (row.changes && typeof row.changes === "object" ? row.changes : {}) as AuditEntry["changes"],
+      }));
+    },
+
+    async previewPromo(code: string, subtotal: Money) {
+      const data = await rpc<Row>("ie_promo_preview", { p_code: normalizeCode(code), p_subtotal_usd: subtotal.usd, p_subtotal_cdf: subtotal.cdf });
+      return {
+        code: str(data.code),
+        kind: data.kind === "amount" ? ("amount" as const) : ("percent" as const),
+        percent: data.percent === null || data.percent === undefined ? null : num(data.percent),
+        discount: money(data.discount),
+      };
+    },
+
+    async listPromoCodes() {
+      const { data, error } = await client.from("ie_promo_codes").select("*").order("created_at", { ascending: false });
+      // Sans la migration des codes promo, la liste est vide.
+      if (error) return [];
+      return ((data ?? []) as Row[]).map(mapPromoRow);
+    },
+
+    async savePromoCode(draft: PromoDraft) {
+      const problem = validatePromoDraft(draft);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const fields = {
+        kind: draft.kind,
+        percent: draft.kind === "percent" ? draft.percent : null,
+        amount_usd: draft.kind === "amount" ? draft.amount?.usd ?? null : null,
+        amount_cdf: draft.kind === "amount" ? draft.amount?.cdf ?? null : null,
+        min_subtotal_usd: draft.minSubtotalUsd,
+        starts_at: draft.startsAt,
+        ends_at: draft.endsAt,
+        max_uses: draft.maxUses,
+        active: draft.active,
+        note: draft.note.trim(),
+      };
+      const existing = await client.from("ie_promo_codes").select("code").eq("code", draft.code).maybeSingle();
+      const query = existing.data
+        ? client.from("ie_promo_codes").update(fields).eq("code", draft.code).select("*").single()
+        : client.from("ie_promo_codes").insert({ code: draft.code, ...fields }).select("*").single();
+      const { data, error } = await query;
+      if (error) throw toStoreError(error);
+      return mapPromoRow(data as Row);
+    },
+
+    async deletePromoCode(code: string) {
+      const { error } = await client.from("ie_promo_codes").delete().eq("code", code);
+      if (error) throw toStoreError(error);
+    },
+
+    async notifyChannels() {
+      const off = { enabled: false, sms: false, email: false };
+      try {
+        const { response, body } = await callOrderNotify({ action: "channels" });
+        if (!response.ok) return off;
+        return { enabled: body.enabled === true, sms: body.sms === true, email: body.email === true };
+      } catch {
+        return off;
+      }
+    },
+
+    async notifyCustomer(reference: string) {
+      const { response, body } = await callOrderNotify({ reference });
+      if (!response.ok) {
+        const messages: Record<string, string> = {
+          NOTIFY_OFF: "L’envoi automatique n’est pas encore ouvert. Utilisez WhatsApp ou SMS depuis votre téléphone.",
+          FORBIDDEN: "Seule l’équipe peut envoyer ce message.",
+          ORDER_NOT_FOUND: "Commande introuvable.",
+          NOTHING_TO_SAY: "Rien à envoyer pour cette étape.",
+        };
+        throw new StoreError("UNKNOWN", messages[str(body.error)] ?? "L’envoi n’a pas pu se faire. Réessayez.");
+      }
+      const results = (body.results ?? {}) as Record<string, Row>;
+      const map = (value?: Row): NotifyChannelResult | undefined =>
+        value
+          ? {
+              sent: value.sent === true,
+              to: str(value.to) || undefined,
+              reason: value.reason === "ALREADY_SENT" || value.reason === "SEND_FAILED" ? value.reason : undefined,
+            }
+          : undefined;
+      return { sms: map(results.sms), email: map(results.email) };
+    },
+
+    async preorderInfo() {
+      const { data, error } = await client.rpc("ie_preorder_info");
+      // Sans la migration, la précommande reste fermée.
+      if (error || !data) return PREORDER_CLOSED;
+      return mapPreorderInfo(data as Row);
+    },
+
+    async placePreorder(input: PreorderInput) {
+      return mapPreorder(
+        await rpc<Row>("ie_place_preorder", {
+          p_customer: {
+            name: input.customer.name.trim(),
+            phone: input.customer.phone.trim(),
+            commune: input.customer.commune.trim(),
+            address: input.customer.address.trim(),
+          },
+          p_product_id: input.productId,
+          p_quantity: input.quantity,
+          p_payment_method: input.paymentMethod,
+        }),
+      );
+    },
+
+    async trackPreorder(reference: string, phone: string) {
+      const data = await rpc<Row | null>("ie_track_preorder", { p_reference: reference.trim(), p_phone: phone.trim() });
+      return data ? mapPreorder(data) : null;
+    },
+
+    async declareDeposit(reference: string, phone: string) {
+      return mapPreorder(await rpc<Row>("ie_declare_deposit", { p_reference: reference.trim(), p_phone: phone.trim() }));
+    },
+
+    async adminPreorders() {
+      const data = await rpc<unknown>("ie_admin_preorders", {});
+      return (Array.isArray(data) ? (data as Row[]) : []).map(mapPreorder);
+    },
+
+    async setPreorderStatus(reference: string, status: "confirmed" | "cancelled", note?: string) {
+      return mapPreorder(await rpc<Row>("ie_set_preorder_status", { p_reference: reference, p_status: status, p_note: note?.trim() || null }));
+    },
+
+    async convertPreorder(reference: string) {
+      return mapOrderJson(await rpc<unknown>("ie_convert_preorder", { p_reference: reference }));
+    },
+
+    async savePreorderSettings(enabled: boolean, depositPercent: number) {
+      return mapPreorderInfo(await rpc<Row>("ie_save_preorder_settings", { p_enabled: enabled, p_deposit_percent: depositPercent }));
+    },
+
+    async reviewSummaries() {
+      const { data, error } = await client.rpc("ie_review_summaries");
+      // Sans la migration des avis, aucun résumé : les fiches s'affichent sans note.
+      if (error || !data || typeof data !== "object") return {};
+      const result: Record<string, ReviewSummary> = {};
+      for (const [id, value] of Object.entries(data as Record<string, Row>)) {
+        result[id] = { count: Math.floor(num(value.count)), average: value.average === null ? null : num(value.average) };
+      }
+      return result;
+    },
+
+    async productReviews(productId: string) {
+      const { data, error } = await client.rpc("ie_product_reviews", { p_product_id: productId });
+      if (error || !data) return { count: 0, average: null, reviews: [] };
+      const row = data as Row;
+      return {
+        count: Math.floor(num(row.count)),
+        average: row.average === null || row.average === undefined ? null : num(row.average),
+        reviews: (Array.isArray(row.reviews) ? (row.reviews as Row[]) : []).map((r) => ({
+          rating: Math.floor(num(r.rating)),
+          body: str(r.body),
+          author: str(r.author),
+          createdAt: str(r.createdAt),
+        })),
+      };
+    },
+
+    async reviewableProducts(reference: string, phone: string) {
+      const { data, error } = await client.rpc("ie_reviewable_products", { p_reference: reference, p_phone: phone });
+      if (error || !Array.isArray(data)) return [];
+      return (data as Row[]).map((r) => ({ productId: str(r.productId), name: str(r.name) }));
+    },
+
+    async submitReview(input: ReviewInput) {
+      await rpc<unknown>("ie_submit_review", {
+        p_reference: input.reference.trim(),
+        p_phone: input.phone.trim(),
+        p_product_id: input.productId,
+        p_rating: input.rating,
+        p_body: input.body.trim(),
+      });
+    },
+
+    async adminReviews(status?: ReviewStatus) {
+      const data = await rpc<unknown>("ie_admin_reviews", { p_status: status ?? null });
+      return (Array.isArray(data) ? (data as Row[]) : []).map((r) => ({
+        id: str(r.id),
+        productId: str(r.productId),
+        productName: str(r.productName),
+        reference: str(r.reference),
+        rating: Math.floor(num(r.rating)),
+        body: str(r.body),
+        author: str(r.author),
+        status: isReviewStatus(r.status) ? r.status : "pending",
+        createdAt: str(r.createdAt),
+      }));
+    },
+
+    async moderateReview(id: string, status: ReviewStatus) {
+      await rpc<unknown>("ie_moderate_review", { p_id: id, p_status: status });
+    },
+
+    async logAdminSignIn() {
+      await client.rpc("ie_log_admin_sign_in").then(
+        () => undefined,
+        () => undefined,
+      );
+    },
+
+    async saveVariant(productId: string, draft: VariantDraft) {
+      const data = await rpc<Row>("ie_save_variant", {
+        p_product_id: productId,
+        p_id: draft.id ?? null,
+        p_label: draft.label.trim(),
+        p_size: draft.size?.trim() || null,
+        p_color: draft.color?.trim() || null,
+        p_sort: draft.sort,
+        p_active: draft.active,
+      });
+      return mapVariantRow(data);
+    },
+
+    async adjustVariantStock(variantId: string, delta: number, reason: StockReason, note?: string) {
+      return rpc<number>("ie_adjust_variant_stock", {
+        p_variant_id: variantId,
         p_delta: delta,
         p_reason: reason,
         p_note: note?.trim() || null,

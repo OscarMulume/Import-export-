@@ -106,9 +106,10 @@ type CartContextValue = {
   ready: boolean;
   count: number;
   totals: Money;
-  add: (productId: string, quantity?: number) => void;
-  setQuantity: (productId: string, quantity: number) => void;
-  remove: (productId: string) => void;
+  add: (productId: string, quantity?: number, variantId?: string) => void;
+  /** `key` : clé de la ligne (ResolvedCartLine.key), l'identifiant du produit pour un produit sans variante. */
+  setQuantity: (key: string, quantity: number) => void;
+  remove: (key: string) => void;
   clear: () => void;
 };
 
@@ -121,16 +122,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const ready = clientReady && snapshot !== null;
   const products = useMemo(() => snapshot?.products ?? [], [snapshot]);
 
-  const add = useCallback((productId: string, quantity = 1) => {
-    writeCart(addLine(readCart(), productId, quantity));
+  const add = useCallback((productId: string, quantity = 1, variantId?: string) => {
+    writeCart(addLine(readCart(), productId, quantity, variantId));
   }, []);
 
-  const setQuantity = useCallback((productId: string, quantity: number) => {
-    writeCart(setLineQuantity(readCart(), productId, quantity));
+  const setQuantity = useCallback((key: string, quantity: number) => {
+    writeCart(setLineQuantity(readCart(), key, quantity));
   }, []);
 
-  const remove = useCallback((productId: string) => {
-    writeCart(removeLine(readCart(), productId));
+  const remove = useCallback((key: string) => {
+    writeCart(removeLine(readCart(), key));
   }, []);
 
   const clear = useCallback(() => {

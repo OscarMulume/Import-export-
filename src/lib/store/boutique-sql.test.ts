@@ -36,6 +36,14 @@ const NUMEROS = readFileSync(
 );
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const NOTIFICATIONS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000700_notifications_commandes.sql"), "utf8");
+const PRECOMMANDES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000600_precommandes.sql"), "utf8");
+const PROMO = readFileSync(join(process.cwd(), "supabase/migrations/20261225000500_codes_promo.sql"), "utf8");
+const AVIS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000400_avis.sql"), "utf8");
+const EMAILS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000300_email_clients.sql"), "utf8");
+const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
+const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
 const DOUBLE_AUTH = readFileSync(
   join(process.cwd(), "supabase/migrations/20261214000900_double_authentification.sql"),
   "utf8",
@@ -52,6 +60,14 @@ async function migrateAll() {
   await db.exec(LIBERATION);
   await db.exec(LIVRAISON);
   await db.exec(DOUBLE_AUTH);
+  await db.exec(VARIANTES);
+  await db.exec(COMPTES);
+  await db.exec(JOURNAL);
+  await db.exec(EMAILS);
+  await db.exec(AVIS);
+  await db.exec(PROMO);
+  await db.exec(PRECOMMANDES);
+  await db.exec(NOTIFICATIONS);
 }
 
 const USERS = {
@@ -133,7 +149,7 @@ const customer = {
   address: "Avenue de test 12, Gombe",
 };
 
-async function placeOrder(items: { productId: string; quantity: number }[], method = "cash", who = customer) {
+async function placeOrder(items: { productId: string; quantity: number; variantId?: string }[], method = "cash", who = customer) {
   return as("anon", async () => {
     const res = await db.query<{ order: OrderJson }>(
       "select public.ie_place_order($1::jsonb, $2::jsonb, $3) as order",
@@ -176,8 +192,18 @@ beforeEach(async () => {
     delete from public.ie_suppliers;
     update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
+    delete from public.ie_product_variants;
+    delete from public.ie_customer_codes;
+    delete from public.ie_customer_sessions;
+    delete from public.ie_customer_addresses;
+    delete from public.ie_customer_emails;
+    delete from public.ie_reviews;
+    delete from public.ie_promo_codes;
+    delete from public.ie_preorders;
+    update public.ie_preorder_settings set enabled = false, deposit_percent = 30;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
+    delete from public.ie_audit_log;
   `);
 });
 
@@ -1104,3 +1130,719 @@ describe("double authentification de l'administration (PostgreSQL)", () => {
     expect(await isAdminWith("aal1")).toBe(true);
   });
 });
+
+describe("variantes de produit : taille et couleur (PostgreSQL)", () => {
+  async function addVariant(slug: string, label: string, stock: number, extra: { size?: string; color?: string } = {}) {
+    const product = await productId(slug);
+    const variant = await as("admin", async () => {
+      const res = await db.query<{ v: { id: string } }>(
+        "select public.ie_save_variant($1, null, $2, $3, $4) as v",
+        [product, label, extra.size ?? null, extra.color ?? null],
+      );
+      return res.rows[0].v;
+    });
+    if (stock) {
+      await as("admin", () => db.query("select public.ie_adjust_variant_stock($1, $2, 'restock')", [variant.id, stock]));
+    }
+    return variant.id;
+  }
+
+  async function variantStock(id: string): Promise<number> {
+    const res = await db.query<{ stock: number }>("select stock from public.ie_product_variants where id = $1", [id]);
+    return res.rows[0].stock;
+  }
+
+  it("le stock du produit devient la somme de ses variantes", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M · Noir", 3, { size: "M", color: "Noir" });
+    await addVariant("t-shirt-coton-unisexe", "L · Blanc", 2);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(5);
+    expect(await variantStock(m)).toBe(3);
+  });
+
+  it("une commande exige la variante, décrémente son stock et garde son nom sur la ligne", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M · Noir", 3);
+    await addVariant("t-shirt-coton-unisexe", "L · Blanc", 2);
+    const id = await productId("t-shirt-coton-unisexe");
+
+    await expect(placeOrder([{ productId: id, quantity: 1 }])).rejects.toThrow(/VARIANT_REQUIRED/);
+    await expect(placeOrder([{ productId: id, quantity: 4, variantId: m }])).rejects.toThrow(/OUT_OF_STOCK:T-shirt coton unisexe — M · Noir/);
+
+    const order = await placeOrder([{ productId: id, quantity: 2, variantId: m }]);
+    expect(order.items[0].name).toBe("T-shirt coton unisexe — M · Noir");
+    expect(await variantStock(m)).toBe(1);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(3);
+  });
+
+  it("refuse une variante d'un autre produit ou désactivée", async () => {
+    const autre = await addVariant("robe-ete-legere", "S", 5);
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 5);
+    const id = await productId("t-shirt-coton-unisexe");
+    await expect(placeOrder([{ productId: id, quantity: 1, variantId: autre }])).rejects.toThrow(/VARIANT_REQUIRED/);
+    await as("admin", () => db.query("select public.ie_save_variant($1, $2, 'M', null, null, 0, false)", [id, m]));
+    await addVariant("t-shirt-coton-unisexe", "L", 1);
+    await expect(placeOrder([{ productId: id, quantity: 1, variantId: m }])).rejects.toThrow(/VARIANT_REQUIRED/);
+  });
+
+  it("une annulation remet le stock de chaque variante une seule fois, même avec deux variantes du même produit", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 4);
+    const l = await addVariant("t-shirt-coton-unisexe", "L", 4);
+    const id = await productId("t-shirt-coton-unisexe");
+    const order = await placeOrder([
+      { productId: id, quantity: 1, variantId: m },
+      { productId: id, quantity: 2, variantId: l },
+    ]);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(5);
+
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    expect(await variantStock(m)).toBe(4);
+    expect(await variantStock(l)).toBe(4);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(8);
+  });
+
+  it("l'annulation automatique d'une commande non payée remet aussi les variantes", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 3);
+    const id = await productId("t-shirt-coton-unisexe");
+    const order = await placeOrder([{ productId: id, quantity: 2, variantId: m }], "mpesa");
+    await db.query("update public.ie_orders set created_at = now() - interval '25 hours' where reference = $1", [order.reference]);
+    await db.query("select public.ie_release_expired_orders()");
+    expect(await variantStock(m)).toBe(3);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(3);
+  });
+
+  it("le stock d'un produit à variantes ne se règle que par variante, et reste positif", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 2);
+    const id = await productId("t-shirt-coton-unisexe");
+    await expect(as("admin", () => db.query("select public.ie_adjust_stock($1, 5, 'restock')", [id]))).rejects.toThrow(/USE_VARIANT_STOCK/);
+    await expect(as("admin", () => db.query("select public.ie_adjust_variant_stock($1, -3, 'correction')", [m]))).rejects.toThrow(/NEGATIVE_STOCK/);
+    const moves = await db.query<{ n: number }>("select count(*)::int as n from public.ie_stock_movements where variant_id = $1", [m]);
+    expect(moves.rows[0].n).toBe(1);
+  });
+
+  it("un produit sans variante se commande comme avant", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await placeOrder([{ productId: id, quantity: 2 }]);
+    expect(await stockOf("sac-a-dos-urbain")).toBe(8);
+  });
+
+  it("le visiteur lit les variantes actives mais n'écrit rien ; l'équipe seule les gère", async () => {
+    const m = await addVariant("t-shirt-coton-unisexe", "M", 1);
+    const id = await productId("t-shirt-coton-unisexe");
+    await as("admin", () => db.query("select public.ie_save_variant($1, null, 'XL', null, null, 0, false)", [id]));
+    const seen = await as("anon", () => db.query<{ label: string }>("select label from public.ie_product_variants order by label"));
+    expect(seen.rows.map((r) => r.label)).toEqual(["M"]);
+    await expect(as("anon", () => db.query("update public.ie_product_variants set stock = 99 where id = $1", [m]))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_save_variant($1, null, 'Pirate')", [id]))).rejects.toThrow();
+    await expect(as("stranger", () => db.query("select public.ie_adjust_variant_stock($1, 5, 'restock')", [m]))).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("admin", () => db.query("select public.ie_save_variant($1, null, 'm')", [id]))).rejects.toThrow(/DUPLICATE_VARIANT/);
+  });
+
+  it("la migration des variantes se rejoue sans erreur", async () => {
+    await addVariant("t-shirt-coton-unisexe", "M", 2);
+    await db.exec(VARIANTES);
+    expect(await stockOf("t-shirt-coton-unisexe")).toBe(2);
+  });
+});
+
+describe("comptes clients par code (PostgreSQL)", () => {
+  async function issue(phone: string): Promise<string> {
+    return as("service", async () => {
+      const res = await db.query<{ code: string }>("select public.ie_customer_issue_code($1) as code", [phone]);
+      return res.rows[0].code;
+    });
+  }
+
+  async function verify(phone: string, code: string) {
+    return as("anon", async () => {
+      const res = await db.query<{ r: { token?: string; error?: string; attemptsLeft?: number } }>(
+        "select public.ie_customer_verify_code($1, $2) as r",
+        [phone, code],
+      );
+      return res.rows[0].r;
+    });
+  }
+
+  async function account(token: string) {
+    return as("anon", async () => {
+      const res = await db.query<{ a: { phoneKey: string; orders: OrderJson[]; addresses: { id: string; label: string }[] } }>(
+        "select public.ie_customer_account($1) as a",
+        [token],
+      );
+      return res.rows[0].a;
+    });
+  }
+
+  it("un visiteur ne peut jamais obtenir un code depuis le navigateur", async () => {
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("select public.ie_customer_issue_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_codes"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_addresses"))).rejects.toThrow();
+  });
+
+  it("le bon code ouvre une session qui retrouve toutes les commandes du numéro, quel que soit le format", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await placeOrder([{ productId: id, quantity: 1 }]);
+    await placeOrder([{ productId: id, quantity: 1 }], "cash", { ...customer, phone: "0810000001" });
+    await placeOrder([{ productId: id, quantity: 1 }], "cash", { ...customer, phone: "+243 899 999 999" });
+
+    const code = await issue("+243810000001");
+    expect(code).toMatch(/^\d{6}$/);
+    const session = await verify("0810 000 001", code);
+    expect(session.token?.length).toBe(64);
+    const mine = await account(session.token!);
+    expect(mine.orders).toHaveLength(2);
+    expect(mine.phoneKey).toBe("810000001");
+
+    const stored = await db.query<{ n: number }>(
+      "select count(*)::int as n from public.ie_customer_sessions where token_hash = $1",
+      [session.token],
+    );
+    expect(stored.rows[0].n).toBe(0);
+  });
+
+  it("un code se sert une seule fois, expire et se bloque après 5 erreurs", async () => {
+    const code = await issue("+243 810 000 001");
+    const wrong = code === "000000" ? "111111" : "000000";
+    expect(await verify("+243 810 000 001", wrong)).toEqual({ error: "INVALID_CODE", attemptsLeft: 4 });
+    for (let i = 0; i < 4; i += 1) await verify("+243 810 000 001", wrong);
+    await expect(verify("+243 810 000 001", code)).rejects.toThrow(/CODE_LOCKED/);
+
+    const second = await issue("+243 810 000 001");
+    expect((await verify("+243 810 000 001", second)).token).toBeTruthy();
+    await expect(verify("+243 810 000 001", second)).rejects.toThrow(/CODE_EXPIRED/);
+
+    const late = await issue("+243 810 000 001");
+    await db.query("update public.ie_customer_codes set expires_at = now() - interval '1 second'");
+    await expect(verify("+243 810 000 001", late)).rejects.toThrow(/CODE_EXPIRED/);
+  });
+
+  it("limite à 3 codes par numéro et par heure", async () => {
+    await issue("+243 820 000 009");
+    await issue("+243 820 000 009");
+    await issue("+243 820 000 009");
+    await expect(issue("+243 820 000 009")).rejects.toThrow(/TOO_MANY_CODES/);
+  });
+
+  it("le client gère ses adresses (5 au plus) ; personne d'autre ne les voit", async () => {
+    const mineToken = (await verify("+243 810 000 001", await issue("+243 810 000 001"))).token!;
+    const otherToken = (await verify("+243 899 999 999", await issue("+243 899 999 999"))).token!;
+    const saved = await as("anon", async () => {
+      const res = await db.query<{ a: { id: string; label: string } }>(
+        "select public.ie_customer_save_address($1, null, 'Maison', 'Limete', 'Avenue des Poids lourds 5') as a",
+        [mineToken],
+      );
+      return res.rows[0].a;
+    });
+    expect(saved.label).toBe("Maison");
+    await expect(
+      as("anon", () => db.query("select public.ie_customer_save_address($1, null, 'Bureau', 'Paris', 'Rue de test 1')", [mineToken])),
+    ).rejects.toThrow(/UNKNOWN_COMMUNE/);
+    expect((await account(mineToken)).addresses.map((a) => a.label)).toEqual(["Maison"]);
+    expect((await account(otherToken)).addresses).toEqual([]);
+
+    await as("anon", () => db.query("select public.ie_customer_delete_address($1, $2)", [otherToken, saved.id]));
+    expect((await account(mineToken)).addresses).toHaveLength(1);
+    for (let i = 0; i < 4; i += 1) {
+      await as("anon", () => db.query("select public.ie_customer_save_address($1, null, $2, 'Gombe', 'Boulevard du 30 juin 1')", [mineToken, `A${i}`]));
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_customer_save_address($1, null, 'Trop', 'Gombe', 'Boulevard du 30 juin 2')", [mineToken])),
+    ).rejects.toThrow(/TOO_MANY_ADDRESSES/);
+  });
+
+  it("refuse un jeton faux ou expiré, et la déconnexion ferme la session", async () => {
+    await expect(account("x".repeat(64))).rejects.toThrow(/SESSION_EXPIRED/);
+    const token = (await verify("+243 810 000 001", await issue("+243 810 000 001"))).token!;
+    await as("anon", () => db.query("select public.ie_customer_sign_out($1)", [token]));
+    await expect(account(token)).rejects.toThrow(/SESSION_EXPIRED/);
+  });
+
+  it("la migration des comptes se rejoue sans erreur", async () => {
+    await db.exec(COMPTES);
+    await db.exec(EMAILS);
+    const res = await db.query<{ ok: boolean }>("select has_function_privilege('anon', 'public.ie_customer_issue_code(text)', 'execute') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("journal des actions (PostgreSQL)", () => {
+  type Entry = { actor: string; action: string; entity: string; entity_id: string; changes: Record<string, { avant: string | null; apres: string | null }> };
+
+  async function journal(): Promise<Entry[]> {
+    const res = await db.query<Entry>("select actor, action, entity, entity_id, changes from public.ie_audit_log order by id");
+    return res.rows;
+  }
+
+  it("note qui a changé un prix, avec l'avant et l'après", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await as("helper", () => db.query("update public.ie_products set price_usd = 17 where id = $1", [id]));
+    const [entry] = (await journal()).filter((e) => e.entity === "ie_products");
+    expect(entry.actor).toBe("aide@example.com");
+    expect(entry.action).toBe("update");
+    expect(entry.entity_id).toBe(id);
+    expect(entry.changes.price_usd).toEqual({ avant: "16.00", apres: "17.00" });
+  });
+
+  it("note le statut d'une commande, mais pas la commande passée par le client", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    expect((await journal()).filter((e) => e.entity === "ie_orders")).toEqual([]);
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'preparing')", [order.reference]));
+    const entries = (await journal()).filter((e) => e.entity === "ie_orders");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ actor: "patron@example.com", entity_id: order.reference });
+    expect(Object.keys(entries[0].changes)).toEqual(["status"]);
+    expect(JSON.stringify(entries[0])).not.toContain(customer.phone);
+  });
+
+  it("note les connexions de l'équipe, une fois par tranche de 10 minutes", async () => {
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    expect((await journal()).filter((e) => e.action === "sign_in")).toHaveLength(1);
+    await expect(as("stranger", () => db.query("select public.ie_log_admin_sign_in()"))).rejects.toThrow(/FORBIDDEN/);
+  });
+
+  it("seul le propriétaire lit le journal, et personne ne peut le modifier", async () => {
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    const owner = await as("admin", () => db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log"));
+    expect(owner.rows[0].n).toBe(1);
+    const helper = await as("helper", () => db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log"));
+    expect(helper.rows[0].n).toBe(0);
+    await expect(as("anon", () => db.query("select * from public.ie_audit_log"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("delete from public.ie_audit_log"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("insert into public.ie_audit_log (actor, action, entity) values ('x', 'insert', 'y')"))).rejects.toThrow();
+  });
+
+  it("la migration du journal se rejoue sans erreur", async () => {
+    await db.exec(JOURNAL);
+    const res = await db.query<{ n: number }>("select count(*)::int as n from pg_trigger where tgname = 'ie_audit'");
+    expect(res.rows[0].n).toBeGreaterThanOrEqual(9);
+  });
+});
+
+describe("vérification par e-mail des comptes clients (PostgreSQL)", () => {
+  async function service<T>(sql: string, params: unknown[]): Promise<T> {
+    return as("service", async () => (await db.query<{ r: T }>(sql, params)).rows[0].r);
+  }
+  async function anon<T>(sql: string, params: unknown[]): Promise<T> {
+    return as("anon", async () => (await db.query<{ r: T }>(sql, params)).rows[0].r);
+  }
+  async function signIn(phone: string): Promise<string> {
+    const code = await service<string>("select public.ie_customer_issue_code($1) as r", [phone]);
+    const session = await anon<{ token: string }>("select public.ie_customer_verify_code($1, $2) as r", [phone, code]);
+    return session.token;
+  }
+  async function link(token: string, email: string): Promise<string> {
+    return service<string>("select public.ie_customer_issue_link_code($1, $2) as r", [token, email]);
+  }
+
+  it("le client confirme son e-mail avec le code reçu, puis se connecte par e-mail", async () => {
+    const token = await signIn("+243 810 000 001");
+    const code = await link(token, "  Client.Test@Exemple.cd ");
+    const confirmed = await anon<{ email: string }>("select public.ie_customer_confirm_email($1, $2) as r", [token, code]);
+    expect(confirmed.email).toBe("client.test@exemple.cd");
+    const mine = await anon<{ email: string | null }>("select public.ie_customer_account($1) as r", [token]);
+    expect(mine.email).toBe("client.test@exemple.cd");
+
+    const sent = await service<{ code: string; email: string }>("select public.ie_customer_issue_email_code($1) as r", ["0810000001"]);
+    expect(sent.email).toBe("client.test@exemple.cd");
+    const session = await anon<{ token?: string }>("select public.ie_customer_verify_code($1, $2) as r", ["0810000001", sent.code]);
+    expect(session.token?.length).toBe(64);
+  });
+
+  it("sans e-mail confirmé, aucun code ne part par e-mail", async () => {
+    await expect(service("select public.ie_customer_issue_email_code($1) as r", ["+243 899 999 999"])).rejects.toThrow(/NO_EMAIL/);
+    const token = await signIn("+243 899 999 999");
+    await link(token, "autre@exemple.cd");
+    await expect(service("select public.ie_customer_issue_email_code($1) as r", ["+243 899 999 999"])).rejects.toThrow(/NO_EMAIL/);
+  });
+
+  it("un code de confirmation d'e-mail n'ouvre jamais de session, et l'inverse non plus", async () => {
+    const token = await signIn("+243 810 000 001");
+    const linkCode = await link(token, "client@exemple.cd");
+    await expect(
+      anon("select public.ie_customer_verify_code($1, $2) as r", ["+243 810 000 001", linkCode]),
+    ).rejects.toThrow(/CODE_EXPIRED/);
+    const loginCode = await service<string>("select public.ie_customer_issue_code($1) as r", ["+243 810 000 001"]);
+    await expect(
+      anon("select public.ie_customer_confirm_email($1, $2) as r", [token, loginCode === linkCode ? "000000" : loginCode]),
+    ).resolves.toMatchObject({ error: "INVALID_CODE" });
+  });
+
+  it("refuse une adresse mal formée, bloque après 5 erreurs et partage la limite de 3 codes par heure", async () => {
+    const token = await signIn("+243 810 000 001");
+    await expect(link(token, "pas-un-email")).rejects.toThrow(/INVALID_EMAIL/);
+    const code = await link(token, "client@exemple.cd");
+    const wrong = code === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i += 1) await anon("select public.ie_customer_confirm_email($1, $2) as r", [token, wrong]);
+    await expect(anon("select public.ie_customer_confirm_email($1, $2) as r", [token, code])).rejects.toThrow(/CODE_LOCKED/);
+    await link(token, "client@exemple.cd");
+    await expect(link(token, "client@exemple.cd")).rejects.toThrow(/TOO_MANY_CODES/);
+  });
+
+  it("le navigateur ne peut ni créer de code ni lire les e-mails ; le client peut retirer le sien", async () => {
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_email_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_link_code('x', 'a@b.cd')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_emails"))).rejects.toThrow();
+    const token = await signIn("+243 810 000 001");
+    await anon("select public.ie_customer_confirm_email($1, $2) as r", [token, await link(token, "client@exemple.cd")]);
+    await as("anon", () => db.query("select public.ie_customer_remove_email($1)", [token]));
+    const mine = await anon<{ email: string | null }>("select public.ie_customer_account($1) as r", [token]);
+    expect(mine.email).toBeNull();
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(EMAILS);
+    const res = await db.query<{ ok: boolean }>(
+      "select has_function_privilege('anon', 'public.ie_customer_issue_email_code(text)', 'execute') as ok",
+    );
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("avis clients vérifiés (PostgreSQL)", () => {
+  type Reviews = { count: number; average: number | null; reviews: { rating: number; body: string; author: string }[] };
+
+  async function deliveredOrder(slug = "sac-a-dos-urbain") {
+    const id = await productId(slug);
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    return { id, reference: order.reference };
+  }
+  async function setStatus(reference: string, status: string) {
+    await as("admin", () => db.query("select public.ie_set_order_status($1, $2)", [reference, status]));
+  }
+  async function submit(reference: string, phone: string, product: string, rating = 5, body = "Très bon sac, livré vite.") {
+    return as("anon", async () => {
+      const res = await db.query<{ r: { id: string; status: string } }>(
+        "select public.ie_submit_review($1, $2, $3, $4, $5) as r",
+        [reference, phone, product, rating, body],
+      );
+      return res.rows[0].r;
+    });
+  }
+  async function published(product: string): Promise<Reviews> {
+    return as("anon", async () => (await db.query<{ r: Reviews }>("select public.ie_product_reviews($1) as r", [product])).rows[0].r);
+  }
+
+  it("seule une commande livrée permet un avis, sur ses propres produits, une seule fois", async () => {
+    const { id, reference } = await deliveredOrder();
+    await expect(submit(reference, customer.phone, id)).rejects.toThrow(/NOT_DELIVERED/);
+    await setStatus(reference, "delivered");
+    await expect(submit(reference, "+243 899 999 999", id)).rejects.toThrow(/ORDER_NOT_FOUND/);
+    const other = await productId("montre-bracelet-acier");
+    await expect(submit(reference, customer.phone, other)).rejects.toThrow(/NOT_IN_ORDER/);
+    await expect(submit(reference, customer.phone, id, 6)).rejects.toThrow(/INVALID_RATING/);
+
+    const canReview = await as("anon", async () =>
+      (await db.query<{ r: { productId: string }[] }>("select public.ie_reviewable_products($1, $2) as r", [reference, customer.phone])).rows[0].r,
+    );
+    expect(canReview.map((p) => p.productId)).toEqual([id]);
+
+    expect((await submit(reference.toLowerCase(), customer.phone, id)).status).toBe("pending");
+    await expect(submit(reference, customer.phone, id)).rejects.toThrow(/ALREADY_REVIEWED/);
+  });
+
+  it("un avis n'est visible qu'après publication, sans numéro ni référence", async () => {
+    const { id, reference } = await deliveredOrder();
+    await setStatus(reference, "delivered");
+    const review = await submit(reference, customer.phone, id, 4);
+    expect((await published(id)).count).toBe(0);
+
+    await expect(as("anon", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]))).rejects.toThrow();
+    await expect(as("stranger", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]))).rejects.toThrow(/NOT_ADMIN/);
+    await as("helper", () => db.query("select public.ie_moderate_review($1, 'published')", [review.id]));
+
+    const shown = await published(id);
+    expect(shown.count).toBe(1);
+    expect(Number(shown.average)).toBe(4);
+    expect(shown.reviews[0].author).toMatch(/^\S+( [A-Z]\.)?$/);
+    expect(JSON.stringify(shown)).not.toContain(customer.phone.replace(/\D/g, "").slice(-6));
+    expect(JSON.stringify(shown)).not.toContain(reference);
+
+    const summaries = await as("anon", async () =>
+      (await db.query<{ r: Record<string, { count: number }> }>("select public.ie_review_summaries() as r")).rows[0].r,
+    );
+    expect(summaries[id].count).toBe(1);
+
+    await as("admin", () => db.query("select public.ie_moderate_review($1, 'hidden')", [review.id]));
+    expect((await published(id)).count).toBe(0);
+    const log = await db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log where entity = 'ie_reviews'");
+    expect(log.rows[0].n).toBe(2);
+  });
+
+  it("le navigateur ne lit jamais la table des avis, et l'équipe voit la liste à modérer", async () => {
+    const { id, reference } = await deliveredOrder();
+    await setStatus(reference, "delivered");
+    await submit(reference, customer.phone, id, 2, "Bretelle abîmée.");
+    await expect(as("anon", () => db.query("select * from public.ie_reviews"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_admin_reviews()"))).rejects.toThrow();
+    const list = await as("admin", async () =>
+      (await db.query<{ r: { status: string; reference: string; body: string }[] }>("select public.ie_admin_reviews('pending') as r")).rows[0].r,
+    );
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ status: "pending", reference, body: "Bretelle abîmée." });
+  });
+
+  it("donne le prénom et l'initiale du nom seulement", async () => {
+    const res = await db.query<{ a: string; b: string; c: string }>(
+      "select public.ie_review_author('Marie  kabila Ngoy') as a, public.ie_review_author('Jean') as b, public.ie_review_author('') as c",
+    );
+    expect(res.rows[0]).toEqual({ a: "Marie K.", b: "Jean", c: "Client" });
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(AVIS);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_reviews', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("codes promo (PostgreSQL)", () => {
+  type Placed = OrderJson & { discount: { usd: number; cdf: number }; promoCode: string | null };
+
+  // D'autres tests rejouent des migrations plus anciennes (ie_place_order, ie_order_json) : on remet la dernière.
+  beforeAll(async () => {
+    await db.exec(PROMO);
+  });
+
+  async function addCode(sql: string) {
+    await as("admin", () => db.exec(sql));
+  }
+  async function orderWith(code: string | null, slug = "sac-a-dos-urbain", quantity = 2): Promise<Placed> {
+    const id = await productId(slug);
+    return (await placeOrder([{ productId: id, quantity }], "cash", { ...customer, promoCode: code } as typeof customer)) as Placed;
+  }
+  async function uses(code: string): Promise<number> {
+    return (await db.query<{ uses: number }>("select uses from public.ie_promo_codes where code = $1", [code])).rows[0].uses;
+  }
+
+  it("applique un pourcentage sur les articles seulement, recalculé par la base", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent) values ('NOEL10', 'percent', 10)");
+    const plain = await orderWith(null);
+    const order = await orderWith(" noel10 ");
+    expect(order.promoCode).toBe("NOEL10");
+    expect(Number(order.discount.usd)).toBeCloseTo(Number(plain.subtotal.usd) * 0.1, 2);
+    expect(Number(order.totals.usd)).toBeCloseTo(Number(plain.totals.usd) - Number(order.discount.usd), 2);
+    expect(Number(order.delivery.usd)).toBe(Number(plain.delivery.usd));
+    expect(Number(order.totals.cdf)).toBe(Number(plain.totals.cdf) - Number(order.discount.cdf));
+    expect(await uses("NOEL10")).toBe(1);
+  });
+
+  it("un montant fixe ne dépasse jamais le sous-total", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, amount_usd, amount_cdf) values ('GROS', 'amount', 9999, 99999999)");
+    const order = await orderWith("GROS", "sac-a-dos-urbain", 1);
+    expect(Number(order.discount.usd)).toBe(Number(order.subtotal.usd));
+    expect(Number(order.totals.usd)).toBe(Number(order.delivery.usd));
+  });
+
+  it("refuse un code inconnu, éteint, pas commencé, expiré, épuisé ou sous le minimum", async () => {
+    await expect(orderWith("RIEN")).rejects.toThrow(/PROMO_INVALID/);
+    await addCode(`insert into public.ie_promo_codes (code, kind, percent, active) values ('ETEINT', 'percent', 5, false);
+      insert into public.ie_promo_codes (code, kind, percent, starts_at) values ('DEMAIN', 'percent', 5, now() + interval '1 day');
+      insert into public.ie_promo_codes (code, kind, percent, starts_at, ends_at) values ('FINI', 'percent', 5, now() - interval '2 days', now() - interval '1 day');
+      insert into public.ie_promo_codes (code, kind, percent, max_uses) values ('UNEFOIS', 'percent', 5, 1);
+      insert into public.ie_promo_codes (code, kind, percent, min_subtotal_usd) values ('MIN500', 'percent', 5, 500);`);
+    await expect(orderWith("ETEINT")).rejects.toThrow(/PROMO_INVALID/);
+    await expect(orderWith("DEMAIN")).rejects.toThrow(/PROMO_INVALID/);
+    await expect(orderWith("FINI")).rejects.toThrow(/PROMO_EXPIRED/);
+    await expect(orderWith("MIN500")).rejects.toThrow(/PROMO_MIN_NOT_MET:500/);
+    await orderWith("UNEFOIS");
+    await expect(orderWith("UNEFOIS")).rejects.toThrow(/PROMO_USED_UP/);
+  });
+
+  it("une commande refusée ne consomme rien, une commande annulée rend son utilisation", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent, max_uses) values ('RENDU', 'percent', 5, 1)");
+    await expect(orderWith("RENDU", "sac-a-dos-urbain", 999)).rejects.toThrow();
+    expect(await uses("RENDU")).toBe(0);
+    const order = await orderWith("RENDU");
+    expect(await uses("RENDU")).toBe(1);
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    expect(await uses("RENDU")).toBe(0);
+  });
+
+  it("le site peut vérifier un code mais jamais lire la liste ; l'équipe les gère", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent) values ('VOIR', 'percent', 20)");
+    const preview = await as("anon", async () =>
+      (await db.query<{ r: { discount: { usd: number } } }>("select public.ie_promo_preview('voir', 50, 140000) as r")).rows[0].r,
+    );
+    expect(Number(preview.discount.usd)).toBe(10);
+    await expect(as("anon", () => db.query("select * from public.ie_promo_codes"))).rejects.toThrow();
+    await expect(as("stranger", async () => (await db.query("select * from public.ie_promo_codes")).rows)).resolves.toEqual([]);
+    await expect(
+      as("anon", () => db.query("insert into public.ie_promo_codes (code, kind, percent) values ('PIRATE', 'percent', 90)")),
+    ).rejects.toThrow();
+    await expect(
+      as("admin", () => db.query("insert into public.ie_promo_codes (code, kind, percent) values ('TROP', 'percent', 95)")),
+    ).rejects.toThrow();
+    const log = await db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log where entity = 'ie_promo_codes'");
+    expect(log.rows[0].n).toBe(1);
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(PROMO);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_promo_codes', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("précommande avec acompte (PostgreSQL)", () => {
+  type Preorder = {
+    reference: string;
+    status: string;
+    quantity: number;
+    total: { usd: number; cdf: number };
+    deposit: { usd: number; cdf: number };
+    expectedOn: string | null;
+    orderReference: string | null;
+  };
+
+  beforeAll(async () => {
+    await db.exec(PROMO);
+    await db.exec(PRECOMMANDES);
+  });
+
+  async function setup(quantity = 5) {
+    const id = await productId("ecouteurs-sans-fil");
+    await db.query("update public.ie_products set stock = 0 where id = $1", [id]);
+    const purchase = await as("admin", async () =>
+      (
+        await db.query<{ p: { reference: string } }>("select public.ie_save_purchase($1::jsonb) as p", [
+          JSON.stringify({
+            supplier: "Fournisseur Guangzhou",
+            orderedOn: "2026-12-20",
+            expectedOn: "2027-01-15",
+            lines: [{ productId: id, label: "Écouteurs", quantity, unitCostUsd: 5 }],
+          }),
+        ])
+      ).rows[0].p,
+    );
+    await as("admin", () => db.query("select public.ie_set_purchase_status($1, 'ordered')", [purchase.reference]));
+    return { id, purchase: purchase.reference };
+  }
+  async function enable(percent = 30) {
+    await as("admin", () => db.query("select public.ie_save_preorder_settings(true, $1)", [percent]));
+  }
+  async function preorder(product: string, quantity: number, who = customer): Promise<Preorder> {
+    return as("anon", async () =>
+      (
+        await db.query<{ r: Preorder }>("select public.ie_place_preorder($1::jsonb, $2, $3, 'mpesa') as r", [
+          JSON.stringify(who),
+          product,
+          quantity,
+        ])
+      ).rows[0].r,
+    );
+  }
+  async function info() {
+    return as("anon", async () =>
+      (await db.query<{ r: { enabled: boolean; products: Record<string, { available: number; expectedOn: string }> } }>(
+        "select public.ie_preorder_info() as r",
+      )).rows[0].r,
+    );
+  }
+
+  it("éteinte par défaut : rien n'est proposé et toute précommande est refusée", async () => {
+    const { id } = await setup();
+    expect((await info()).enabled).toBe(false);
+    expect((await info()).products).toEqual({});
+    await expect(preorder(id, 1)).rejects.toThrow(/PREORDER_CLOSED/);
+  });
+
+  it("seul le propriétaire l'ouvre ; un produit épuisé en arrivage devient précommandable, dans la limite de l'arrivage", async () => {
+    const { id } = await setup(5);
+    await expect(as("helper", () => db.query("select public.ie_save_preorder_settings(true, 30)"))).rejects.toThrow(/NOT_OWNER/);
+    await enable(30);
+    const open = await info();
+    expect(open.products[id]).toEqual({ available: 5, expectedOn: "2027-01-15" });
+
+    const first = await preorder(id, 3);
+    expect(first.reference).toMatch(/^PR-\d{8}-[0-9A-F]{4}$/);
+    expect(first.status).toBe("awaiting_deposit");
+    expect(first.expectedOn).toBe("2027-01-15");
+    expect(Number(first.deposit.usd)).toBeCloseTo(Number(first.total.usd) * 0.3, 2);
+    expect(Number(first.deposit.cdf)).toBe(Math.round(Number(first.total.cdf) * 0.3));
+    await expect(preorder(id, 3)).rejects.toThrow(/PREORDER_LIMIT:2/);
+    expect((await info()).products[id].available).toBe(2);
+
+    const other = await productId("sac-a-dos-urbain");
+    await expect(preorder(other, 1)).rejects.toThrow(/PREORDER_UNAVAILABLE/);
+  });
+
+  it("le client déclare l'acompte ; l'équipe confirme puis transforme en commande quand l'arrivage est reçu", async () => {
+    const { id, purchase } = await setup(5);
+    await enable(50);
+    const placed = await preorder(id, 2);
+    await expect(
+      as("anon", () => db.query("select public.ie_declare_deposit($1, '+243 899 999 999')", [placed.reference])),
+    ).rejects.toThrow(/ORDER_NOT_UPDATABLE/);
+    const declared = await as("anon", async () =>
+      (await db.query<{ r: Preorder }>("select public.ie_declare_deposit($1, $2) as r", [placed.reference, customer.phone])).rows[0].r,
+    );
+    expect(declared.status).toBe("deposit_declared");
+
+    await expect(as("anon", () => db.query("select public.ie_admin_preorders()"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_preorders"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("select public.ie_convert_preorder($1)", [placed.reference]))).rejects.toThrow(/PREORDER_NOT_CONFIRMED/);
+    await as("admin", () => db.query("select public.ie_set_preorder_status($1, 'confirmed', 'Acompte reçu sur M-Pesa')", [placed.reference]));
+
+    // Avant réception : pas de stock, la transformation échoue sans rien changer.
+    await expect(as("admin", () => db.query("select public.ie_convert_preorder($1)", [placed.reference]))).rejects.toThrow(/OUT_OF_STOCK/);
+    await as("admin", () => db.query("select public.ie_set_purchase_status($1, 'received')", [purchase]));
+    const order = await as("admin", async () =>
+      (await db.query<{ o: OrderJson & { adminNote?: string } }>("select public.ie_convert_preorder($1) as o", [placed.reference])).rows[0].o,
+    );
+    expect(order.reference).toMatch(/^IE-/);
+    expect(order.status).toBe("preparing");
+    const stock = await db.query<{ stock: number }>("select stock from public.ie_products where id = $1", [id]);
+    expect(stock.rows[0].stock).toBe(3);
+    const note = await db.query<{ admin_note: string }>("select admin_note from public.ie_orders where reference = $1", [order.reference]);
+    expect(note.rows[0].admin_note).toContain(placed.reference);
+    expect(note.rows[0].admin_note).toContain("Reste à payer");
+
+    const tracked = await as("anon", async () =>
+      (await db.query<{ r: Preorder }>("select public.ie_track_preorder($1, $2) as r", [placed.reference, customer.phone])).rows[0].r,
+    );
+    expect(tracked).toMatchObject({ status: "converted", orderReference: order.reference });
+    await expect(as("admin", () => db.query("select public.ie_set_preorder_status($1, 'cancelled')", [placed.reference]))).rejects.toThrow(/PREORDER_LOCKED/);
+  });
+
+  it("une précommande annulée libère sa place dans l'arrivage", async () => {
+    const { id } = await setup(2);
+    await enable();
+    const placed = await preorder(id, 2);
+    expect((await info()).products[id]).toBeUndefined();
+    await as("admin", () => db.query("select public.ie_set_preorder_status($1, 'cancelled')", [placed.reference]));
+    expect((await info()).products[id].available).toBe(2);
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(PRECOMMANDES);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_preorders', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("trace des envois de suivi (PostgreSQL)", () => {
+  it("l'équipe lit la trace, un visiteur non, et un même envoi ne se répète pas", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    const orderId = (await db.query<{ id: string }>("select id from public.ie_orders where reference = $1", [order.reference])).rows[0].id;
+    await as("service", () =>
+      db.query("insert into public.ie_order_notifications (order_id, status, channel, ok) values ($1, 'pending_payment', 'sms', true)", [orderId]),
+    );
+    await expect(
+      as("service", () =>
+        db.query("insert into public.ie_order_notifications (order_id, status, channel, ok) values ($1, 'pending_payment', 'sms', true)", [orderId]),
+      ),
+    ).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_order_notifications"))).rejects.toThrow();
+    const seen = await as("admin", async () => (await db.query("select * from public.ie_order_notifications")).rows);
+    expect(seen).toHaveLength(1);
+    await expect(as("stranger", async () => (await db.query("select * from public.ie_order_notifications")).rows)).resolves.toEqual([]);
+    await expect(
+      as("admin", () => db.query("insert into public.ie_order_notifications (order_id, status, channel) values ($1, 'paid', 'sms')", [orderId])),
+    ).rejects.toThrow();
+    await db.exec(NOTIFICATIONS);
+  });
+});
+

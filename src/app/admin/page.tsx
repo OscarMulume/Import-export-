@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default function AdminPage() {
   return (
     <section className="container-page py-10">
-      <h1 className="text-3xl font-semibold tracking-tight">Administration</h1>
+      <h1 className="text-section">Administration</h1>
       <p className="mt-2 mb-6 max-w-2xl text-sm text-muted">
         Commandes, produits, stock, frais de livraison et moyens de paiement.
       </p>

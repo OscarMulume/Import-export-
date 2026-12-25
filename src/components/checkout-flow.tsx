@@ -4,12 +4,13 @@ import { QrCode } from "@/components/qr-code";
 import { trackingLink } from "@/lib/notify";
 import { useSiteBase } from "@/lib/use-site-base";
 import Link from "next/link";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { FlutterwaveCardButton } from "@/components/flutterwave-card-button";
 import { PaymentLogo } from "@/components/payment-logo";
 import { stockIssues } from "@/lib/cart";
 import { useCart } from "@/lib/cart-context";
 import { rememberLastOrder } from "@/lib/last-order";
+import { PriceStack } from "@/components/price-stack";
 import { addPrices, formatCdf, formatDualPrice, formatUsd } from "@/lib/money";
 import {
   orderStatusLabel,
@@ -33,6 +34,10 @@ import { OnlinePaymentPanel } from "./online-payment-panel";
 import { whatsappLink } from "@/lib/store/defaults";
 import { zoneForCommune } from "@/lib/store/kinshasa";
 import { useStore } from "@/lib/store-context";
+import { useOnline } from "@/lib/use-online";
+import { useCustomerSession } from "@/lib/use-customer-session";
+import type { SavedAddress } from "@/lib/customer-account";
+import type { PromoPreview } from "@/lib/promo-codes";
 
 const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "commune", "address", "email", "notes"];
 
@@ -121,6 +126,7 @@ function orderSummaryText(order: Order): string {
     `Bonjour, voici ma commande ${order.reference} :`,
     lines,
     `Livraison : ${order.customer.commune} (${order.zone.name})`,
+    ...(order.promoCode && order.discount ? [`Code promo ${order.promoCode} : − ${formatDualPrice(order.discount)}`] : []),
     `Total : ${formatDualPrice(order.totals)}`,
     `Paiement : ${getPaymentMethod(order.paymentMethod)?.label ?? order.paymentMethod}`,
   ].join("\n");
@@ -143,9 +149,16 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   const [method, setMethod] = useState<PaymentMethodId | null>(null);
   const [methodError, setMethodError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const connected = useOnline();
+  // En démonstration locale la commande reste dans le navigateur ; en vrai, il faut le réseau pour l’envoyer.
+  const waitingForNetwork = mode === "supabase" && !connected;
   const [order, setOrder] = useState<Order | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const [promoInput, setPromoInput] = useState("");
+  const [promo, setPromo] = useState<PromoPreview | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [checkingPromo, setCheckingPromo] = useState(false);
   const [declaring, setDeclaring] = useState(false);
 
   const numbers = settings.mobileMoney;
@@ -168,9 +181,58 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   );
 
   const zone = zoneForCommune(zones, customer.commune);
-  const grandTotal = zone ? addPrices([totals, zone.fee]) : totals;
+  const discount = promo?.discount ?? { usd: 0, cdf: 0 };
+  const afterDiscount = { usd: Math.round((totals.usd - discount.usd) * 100) / 100, cdf: totals.cdf - discount.cdf };
+  const grandTotal = zone ? addPrices([afterDiscount, zone.fee]) : afterDiscount;
+
+  async function checkPromo(code: string) {
+    if (!code.trim()) return;
+    setCheckingPromo(true);
+    setPromoError(null);
+    try {
+      setPromo(await backend().previewPromo(code, totals));
+    } catch (cause) {
+      setPromo(null);
+      setPromoError(cause instanceof Error && cause.message ? cause.message : "Ce code n’est pas valable.");
+    } finally {
+      setCheckingPromo(false);
+    }
+  }
+
+  // Le panier change : la réduction est recalculée (et retirée si le code ne s'applique plus).
+  const appliedCode = promo?.code ?? null;
+  useEffect(() => {
+    if (!appliedCode) return;
+    queueMicrotask(() => void checkPromo(appliedCode));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedCode, totals.usd, totals.cdf]);
   const issues = stockIssues(resolved);
   const activeZones = zones.filter((item) => item.active);
+
+  // Client connecté : ses adresses enregistrées remplissent la commune et l'adresse en un geste.
+  const [session] = useCustomerSession();
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    backend()
+      .loadCustomerAccount(session.token)
+      .then((account) => {
+        if (!cancelled) setSavedAddresses(account.addresses);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [backend, session]);
+  const addresses = session ? savedAddresses : [];
+
+  function applySavedAddress(id: string) {
+    const chosen = addresses.find((a) => a.id === id);
+    if (!chosen) return;
+    updateField("commune", chosen.commune);
+    updateField("address", chosen.address);
+  }
 
   function updateField(field: keyof OrderCustomer, value: string) {
     setCustomer((previous) => ({ ...previous, [field]: value }));
@@ -211,8 +273,13 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     try {
       const created = await backend().placeOrder({
         customer,
-        lines: resolved.map((line) => ({ productId: line.product.id, quantity: line.quantity })),
+        lines: resolved.map((line) => ({
+          productId: line.product.id,
+          ...(line.variant ? { variantId: line.variant.id } : {}),
+          quantity: line.quantity,
+        })),
         paymentMethod: method,
+        ...(promo ? { promoCode: promo.code } : {}),
       });
       rememberLastOrder(created.reference, created.customer.phone);
       setOrder(created);
@@ -267,7 +334,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     return (
       <div className="card mt-6 max-w-2xl space-y-4 p-6" role="status">
         <span className="badge bg-success/15 text-success">Commande enregistrée</span>
-        <h2 className="text-2xl font-semibold tracking-tight">Merci, {order.customer.name}.</h2>
+        <h2 className="text-section">Merci, {order.customer.name}.</h2>
         <p className="text-sm text-muted">
           Référence : <strong className="font-mono text-foreground">{order.reference}</strong>. Gardez-la :
           elle sert au suivi, avec votre numéro de téléphone.
@@ -284,15 +351,21 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="text-muted">Articles</span>
             <span>{formatDualPrice(order.subtotal)}</span>
           </div>
+          {order.promoCode && order.discount ? (
+            <div className="flex justify-between gap-2 text-success">
+              <span>Code promo {order.promoCode}</span>
+              <span>− {formatDualPrice(order.discount)}</span>
+            </div>
+          ) : null}
           <div className="flex justify-between gap-2">
             <span className="text-muted">
               Livraison · {order.customer.commune} ({order.zone.name})
             </span>
             <span>{formatDualPrice(order.delivery)}</span>
           </div>
-          <div className="flex justify-between gap-2 border-t border-line pt-2 text-base font-semibold">
+          <div className="flex items-start justify-between gap-2 border-t border-line pt-2 text-base font-semibold">
             <span>Total</span>
-            <span>{formatDualPrice(order.totals)}</span>
+            <PriceStack price={order.totals} size="lg" />
           </div>
         </div>
 
@@ -412,8 +485,8 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         <fieldset className="card space-y-4 p-5">
           <legend className="sr-only">Vos coordonnées</legend>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">Vos coordonnées</h2>
-            <span className="badge bg-accent-soft text-accent">Sans compte</span>
+            <h2 className="text-title">Vos coordonnées</h2>
+            <span className="badge bg-accent-soft text-accent">{session ? "Connecté" : "Sans compte"}</span>
           </div>
 
           <TextField
@@ -438,6 +511,26 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             required
           />
 
+          {addresses.length > 0 ? (
+            <div className="space-y-1">
+              <label htmlFor="champ-adresse-enregistree" className="text-sm font-medium">
+                Utiliser une adresse enregistrée
+              </label>
+              <select
+                id="champ-adresse-enregistree"
+                defaultValue=""
+                onChange={(event) => applySavedAddress(event.target.value)}
+                className="w-full min-h-11 rounded-xl border border-line bg-surface-solid px-3 text-sm outline-none focus:border-accent"
+              >
+                <option value="">Choisir…</option>
+                {addresses.map((address) => (
+                  <option key={address.id} value={address.id}>
+                    {address.label} : {address.address}, {address.commune}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="space-y-1">
             <label htmlFor="champ-commune" className="text-sm font-medium">
               Commune de livraison (Kinshasa)
@@ -514,7 +607,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
 
         <fieldset id="paiement" tabIndex={-1} className="card space-y-4 p-5 focus:outline-none">
           <legend className="sr-only">Moyen de paiement</legend>
-          <h2 className="text-lg font-semibold">Paiement</h2>
+          <h2 className="text-title">Paiement</h2>
 
           {available.length === 0 ? (
             <p className="text-sm text-muted">
@@ -566,14 +659,15 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
       </div>
 
       <aside className="card h-fit space-y-3 p-5 lg:sticky lg:top-24">
-        <h2 className="text-lg font-semibold">Votre commande</h2>
+        <h2 className="text-title">Votre commande</h2>
         <ul className="space-y-2 text-sm">
-          {resolved.map(({ product, quantity, lineTotal }) => (
-            <li key={product.id} className="flex items-start justify-between gap-2">
+          {resolved.map(({ key, product, variant, available, quantity, lineTotal }) => (
+            <li key={key} className="flex items-start justify-between gap-2">
               <span className="text-muted">
-                {product.name} × {quantity}
-                {quantity > product.stock ? (
-                  <span className="block text-xs text-danger">Stock disponible : {product.stock}</span>
+                {product.name}
+                {variant ? ` — ${variant.label}` : ""} × {quantity}
+                {quantity > available ? (
+                  <span className="block text-xs text-danger">Stock disponible : {available}</span>
                 ) : null}
               </span>
               <span className="text-right font-medium">{formatDualPrice(lineTotal)}</span>
@@ -585,18 +679,70 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="text-muted">Articles ({count})</span>
             <span className="font-medium">{formatDualPrice(totals)}</span>
           </div>
+          {promo ? (
+            <div className="flex items-center justify-between gap-2 text-success">
+              <span>Code {promo.code}</span>
+              <span className="font-medium">− {formatDualPrice(promo.discount)}</span>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted">Livraison</span>
             <span className="font-medium">{zone ? formatDualPrice(zone.fee) : "selon la commune"}</span>
           </div>
-          <div className="flex items-center justify-between border-t border-line pt-2">
-            <span className="font-semibold">Total USD</span>
-            <span className="font-semibold">{formatUsd(grandTotal.usd)}</span>
+          <div className="flex items-start justify-between gap-2 border-t border-line pt-2">
+            <span className="font-semibold">Total</span>
+            <PriceStack price={grandTotal} size="lg" />
           </div>
-          <div className="flex items-center justify-between">
-            <span className="font-semibold">Total CDF</span>
-            <span className="font-semibold">{formatCdf(grandTotal.cdf)}</span>
+        </div>
+
+        <div className="space-y-1 border-t border-line pt-3">
+          <label htmlFor="code-promo" className="text-sm font-medium">
+            Code promo
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="code-promo"
+              value={promoInput}
+              maxLength={20}
+              autoCapitalize="characters"
+              autoComplete="off"
+              onChange={(event) => setPromoInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void checkPromo(promoInput);
+                }
+              }}
+              className="min-h-11 w-full rounded-xl border border-line bg-surface-solid px-3 text-sm uppercase outline-none focus:border-accent"
+            />
+            {promo ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setPromo(null);
+                  setPromoInput("");
+                  setPromoError(null);
+                }}
+              >
+                Retirer
+              </button>
+            ) : (
+              <button type="button" className="btn btn-ghost" disabled={checkingPromo || !promoInput.trim()} onClick={() => void checkPromo(promoInput)}>
+                {checkingPromo ? "…" : "Appliquer"}
+              </button>
+            )}
           </div>
+          {promo ? (
+            <p className="text-xs text-success" role="status">
+              Code {promo.code} appliqué. La réduction est confirmée au moment de la commande.
+            </p>
+          ) : null}
+          {promoError ? (
+            <p className="text-xs text-danger" role="alert">
+              {promoError}
+            </p>
+          ) : null}
         </div>
 
         {submitError ? (
@@ -608,10 +754,15 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
         <button
           type="submit"
           className="btn btn-primary w-full"
-          disabled={submitting || available.length === 0 || issues.length > 0}
+          disabled={submitting || waitingForNetwork || available.length === 0 || issues.length > 0}
         >
-          {submitting ? "Enregistrement…" : "Valider la commande"}
+          {submitting ? "Enregistrement…" : waitingForNetwork ? "En attente du réseau…" : "Valider la commande"}
         </button>
+        {waitingForNetwork ? (
+          <p className="text-xs text-warning" role="status">
+            Pas de connexion : vos informations restent sur cette page, la commande pourra être validée dès le retour du réseau.
+          </p>
+        ) : null}
         <p className="text-xs text-muted">
           Rien n’est débité en validant : vous payez ensuite par le moyen choisi.
         </p>

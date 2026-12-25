@@ -5,10 +5,13 @@ import { useCart } from "@/lib/cart-context";
 
 export function AddToCartButton({
   productId,
+  variantId,
   stock,
   className = "btn btn-primary w-full",
 }: {
   productId: string;
+  /** Taille / couleur choisie (produit à variantes). */
+  variantId?: string;
   stock: number;
   className?: string;
 }) {
@@ -22,7 +25,7 @@ export function AddToCartButton({
     };
   }, []);
 
-  const inCart = lines.find((line) => line.productId === productId)?.quantity ?? 0;
+  const inCart = lines.find((line) => line.productId === productId && line.variantId === variantId)?.quantity ?? 0;
   const soldOut = stock <= 0;
   const limitReached = !soldOut && inCart >= stock;
 
@@ -38,7 +41,7 @@ export function AddToCartButton({
       flash(`Stock maximum atteint (${stock})`);
       return;
     }
-    add(productId);
+    add(productId, 1, variantId);
     flash("Ajouté au panier");
   }
 

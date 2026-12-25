@@ -27,6 +27,8 @@ export type OrderCustomer = {
 
 export type OrderItem = {
   productId: string;
+  /** Taille / couleur commandée (le nom de la ligne la reprend : « Produit — Variante »). */
+  variantId?: string;
   name: string;
   quantity: number;
   unit: Money;
@@ -40,6 +42,9 @@ export type Order = {
   zone: { id: string; name: string };
   items: OrderItem[];
   subtotal: Money;
+  /** Réduction d'un code promo, sur les articles seulement (absente sans code). */
+  discount?: Money;
+  promoCode?: string;
   delivery: Money;
   totals: Money;
   paymentMethod: PaymentMethodId;
@@ -131,9 +136,10 @@ export function buildOrder({
     throw new Error("Le panier est vide.");
   }
 
-  const items: OrderItem[] = resolved.map(({ product, quantity, lineTotal }) => ({
+  const items: OrderItem[] = resolved.map(({ product, variant, quantity, lineTotal }) => ({
     productId: product.id,
-    name: product.name,
+    ...(variant ? { variantId: variant.id } : {}),
+    name: variant ? `${product.name} — ${variant.label}` : product.name,
     quantity,
     unit: product.price,
     lineTotal,

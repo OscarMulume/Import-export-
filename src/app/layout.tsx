@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { DemoBanner } from "@/components/demo-banner";
+import { OfflineSupport } from "@/components/offline-support";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { StoreBot } from "@/components/store-bot";
@@ -85,6 +86,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <CartProvider>
             <div className="flex min-h-dvh flex-col">
               <SiteHeader />
+              <OfflineSupport />
               <DemoBanner />
               <main id="contenu" className="flex-1 animate-fade-in">
                 {children}
