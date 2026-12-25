@@ -114,6 +114,12 @@ function OrderCard({
                 <span>{formatDualPrice(item.lineTotal)}</span>
               </li>
             ))}
+            {order.promoCode && order.discount ? (
+              <li className="flex justify-between gap-2 text-success">
+                <span>Code promo {order.promoCode}</span>
+                <span>− {formatDualPrice(order.discount)}</span>
+              </li>
+            ) : null}
             <li className="flex justify-between gap-2">
               <span className="text-muted">Livraison</span>
               <span>{formatDualPrice(order.delivery)}</span>

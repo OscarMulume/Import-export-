@@ -42,6 +42,9 @@ export type Order = {
   zone: { id: string; name: string };
   items: OrderItem[];
   subtotal: Money;
+  /** Réduction d'un code promo, sur les articles seulement (absente sans code). */
+  discount?: Money;
+  promoCode?: string;
   delivery: Money;
   totals: Money;
   paymentMethod: PaymentMethodId;

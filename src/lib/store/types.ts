@@ -10,6 +10,7 @@ import type {
   SavedAddress,
   SavedAddressDraft,
 } from "../customer-account";
+import type { PromoCode, PromoDraft, PromoPreview } from "../promo-codes";
 import type { AdminReview, ProductReviews, ReviewableProduct, ReviewInput, ReviewStatus, ReviewSummary } from "../reviews";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
@@ -72,6 +73,8 @@ export type PlaceOrderInput = {
   customer: OrderCustomer;
   lines: CartLine[];
   paymentMethod: PaymentMethodId;
+  /** Code promo tapé par le client ; la base recalcule la réduction. */
+  promoCode?: string;
 };
 
 export type AdminRole = "owner" | "admin";
@@ -193,6 +196,12 @@ export interface StoreBackend {
   requestEmailLink(token: string, email: string): Promise<CodeRequest>;
   confirmCustomerEmail(token: string, code: string): Promise<{ email: string }>;
   removeCustomerEmail(token: string): Promise<void>;
+
+  /** Vérifie un code promo pour ce sous-total (aperçu) ; lève une erreur claire s'il n'est pas valable. */
+  previewPromo(code: string, subtotal: Money): Promise<PromoPreview>;
+  listPromoCodes(): Promise<PromoCode[]>;
+  savePromoCode(draft: PromoDraft): Promise<PromoCode>;
+  deletePromoCode(code: string): Promise<void>;
 
   /** Avis publiés : résumé de chaque produit (note moyenne et nombre). */
   reviewSummaries(): Promise<Record<string, ReviewSummary>>;

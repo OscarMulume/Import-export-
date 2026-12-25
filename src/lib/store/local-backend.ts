@@ -1,6 +1,6 @@
 import { activeVariants, hasVariants, sellableStock, type Product, type ProductVariant } from "../catalogue";
 import { resolveCart } from "../cart";
-import { isValidQuantity } from "../money";
+import { isValidQuantity, type Money } from "../money";
 import {
   buildOrder,
   generateOrderReference,
@@ -56,6 +56,15 @@ import {
   type SavedAddressDraft,
 } from "../customer-account";
 import {
+  computeDiscount,
+  normalizeCode,
+  promoErrorMessage,
+  promoRefusal,
+  validatePromoDraft,
+  type PromoCode,
+  type PromoDraft,
+} from "../promo-codes";
+import {
   reviewAuthor,
   summarize,
   validateReview,
@@ -91,6 +100,7 @@ export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
 /** Comptes clients de démonstration : codes, sessions et adresses gardés dans ce navigateur seulement. */
 export const LOCAL_ACCOUNTS_KEY = "ie.demo.comptes.v1";
 export const LOCAL_REVIEWS_KEY = "ie.demo.avis.v1";
+export const LOCAL_PROMO_KEY = "ie.demo.codes-promo.v1";
 
 type LocalReview = AdminReview & { phoneKey: string };
 
@@ -426,7 +436,37 @@ export function createLocalBackend(
     if (hasVariants(product)) product.stock = sellableStock(product);
   }
 
+  function readPromos(): PromoCode[] {
+    try {
+      const parsed: unknown = JSON.parse(storage.getItem(LOCAL_PROMO_KEY) ?? "[]");
+      return Array.isArray(parsed) ? (parsed as PromoCode[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writePromos(promos: PromoCode[]): void {
+    storage.setItem(LOCAL_PROMO_KEY, JSON.stringify(promos));
+  }
+
+  /** Code utilisable pour ce sous-total, sinon une erreur claire (mêmes règles que la base). */
+  function usablePromo(code: string, subtotal: Money): PromoCode {
+    const normalized = normalizeCode(code);
+    const promo = readPromos().find((p) => p.code === normalized);
+    const refusal = promoRefusal(normalized, now(), promo, subtotal.usd);
+    if (refusal || !promo) throw new StoreError("UNKNOWN", promoErrorMessage(refusal ?? "PROMO_INVALID"));
+    return promo;
+  }
+
   function restock(snapshot: StoreSnapshot, order: Order): void {
+    if (order.promoCode) {
+      const promos = readPromos();
+      const used = promos.find((p) => p.code === order.promoCode);
+      if (used) {
+        used.uses = Math.max(0, used.uses - 1);
+        writePromos(promos);
+      }
+    }
     for (const item of order.items) {
       const product = snapshot.products.find((p) => p.id === item.productId);
       if (!product) continue;
@@ -524,6 +564,20 @@ export function createLocalBackend(
         now: now(),
         random,
       });
+      if (input.promoCode?.trim()) {
+        const promo = usablePromo(input.promoCode, order.subtotal);
+        const discount = computeDiscount(promo, order.subtotal);
+        order.promoCode = promo.code;
+        order.discount = discount;
+        order.totals = {
+          usd: Math.round((order.subtotal.usd - discount.usd + order.delivery.usd) * 100) / 100,
+          cdf: order.subtotal.cdf - discount.cdf + order.delivery.cdf,
+        };
+        const promos = readPromos();
+        const stored = promos.find((p) => p.code === promo.code);
+        if (stored) stored.uses += 1;
+        writePromos(promos);
+      }
       for (let attempt = 0; attempt < 5 && findOrderIndex(orders, order.reference) !== -1; attempt += 1) {
         order.reference = generateOrderReference(now(), random);
       }
@@ -673,6 +727,37 @@ export function createLocalBackend(
       accounts.emails = { ...accounts.emails, [key]: entry.email };
       writeAccounts(accounts);
       return { email: entry.email };
+    },
+
+    async previewPromo(code: string, subtotal: Money) {
+      const promo = usablePromo(code, subtotal);
+      return { code: promo.code, kind: promo.kind, percent: promo.percent, discount: computeDiscount(promo, subtotal) };
+    },
+
+    async listPromoCodes() {
+      return readPromos();
+    },
+
+    async savePromoCode(draft: PromoDraft) {
+      const problem = validatePromoDraft(draft);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const promos = readPromos();
+      const index = promos.findIndex((p) => p.code === draft.code);
+      const saved: PromoCode = {
+        ...draft,
+        percent: draft.kind === "percent" ? draft.percent : null,
+        amount: draft.kind === "amount" ? draft.amount : null,
+        note: draft.note.trim(),
+        uses: index === -1 ? 0 : promos[index].uses,
+      };
+      if (index === -1) promos.unshift(saved);
+      else promos[index] = saved;
+      writePromos(promos);
+      return saved;
+    },
+
+    async deletePromoCode(code: string) {
+      writePromos(readPromos().filter((p) => p.code !== code));
     },
 
     async reviewSummaries() {

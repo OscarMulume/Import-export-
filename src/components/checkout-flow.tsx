@@ -37,6 +37,7 @@ import { useStore } from "@/lib/store-context";
 import { useOnline } from "@/lib/use-online";
 import { useCustomerSession } from "@/lib/use-customer-session";
 import type { SavedAddress } from "@/lib/customer-account";
+import type { PromoPreview } from "@/lib/promo-codes";
 
 const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "commune", "address", "email", "notes"];
 
@@ -125,6 +126,7 @@ function orderSummaryText(order: Order): string {
     `Bonjour, voici ma commande ${order.reference} :`,
     lines,
     `Livraison : ${order.customer.commune} (${order.zone.name})`,
+    ...(order.promoCode && order.discount ? [`Code promo ${order.promoCode} : − ${formatDualPrice(order.discount)}`] : []),
     `Total : ${formatDualPrice(order.totals)}`,
     `Paiement : ${getPaymentMethod(order.paymentMethod)?.label ?? order.paymentMethod}`,
   ].join("\n");
@@ -153,6 +155,10 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   const [order, setOrder] = useState<Order | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const [promoInput, setPromoInput] = useState("");
+  const [promo, setPromo] = useState<PromoPreview | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [checkingPromo, setCheckingPromo] = useState(false);
   const [declaring, setDeclaring] = useState(false);
 
   const numbers = settings.mobileMoney;
@@ -175,7 +181,31 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   );
 
   const zone = zoneForCommune(zones, customer.commune);
-  const grandTotal = zone ? addPrices([totals, zone.fee]) : totals;
+  const discount = promo?.discount ?? { usd: 0, cdf: 0 };
+  const afterDiscount = { usd: Math.round((totals.usd - discount.usd) * 100) / 100, cdf: totals.cdf - discount.cdf };
+  const grandTotal = zone ? addPrices([afterDiscount, zone.fee]) : afterDiscount;
+
+  async function checkPromo(code: string) {
+    if (!code.trim()) return;
+    setCheckingPromo(true);
+    setPromoError(null);
+    try {
+      setPromo(await backend().previewPromo(code, totals));
+    } catch (cause) {
+      setPromo(null);
+      setPromoError(cause instanceof Error && cause.message ? cause.message : "Ce code n’est pas valable.");
+    } finally {
+      setCheckingPromo(false);
+    }
+  }
+
+  // Le panier change : la réduction est recalculée (et retirée si le code ne s'applique plus).
+  const appliedCode = promo?.code ?? null;
+  useEffect(() => {
+    if (!appliedCode) return;
+    queueMicrotask(() => void checkPromo(appliedCode));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedCode, totals.usd, totals.cdf]);
   const issues = stockIssues(resolved);
   const activeZones = zones.filter((item) => item.active);
 
@@ -243,8 +273,13 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
     try {
       const created = await backend().placeOrder({
         customer,
-        lines: resolved.map((line) => ({ productId: line.product.id, quantity: line.quantity })),
+        lines: resolved.map((line) => ({
+          productId: line.product.id,
+          ...(line.variant ? { variantId: line.variant.id } : {}),
+          quantity: line.quantity,
+        })),
         paymentMethod: method,
+        ...(promo ? { promoCode: promo.code } : {}),
       });
       rememberLastOrder(created.reference, created.customer.phone);
       setOrder(created);
@@ -316,6 +351,12 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="text-muted">Articles</span>
             <span>{formatDualPrice(order.subtotal)}</span>
           </div>
+          {order.promoCode && order.discount ? (
+            <div className="flex justify-between gap-2 text-success">
+              <span>Code promo {order.promoCode}</span>
+              <span>− {formatDualPrice(order.discount)}</span>
+            </div>
+          ) : null}
           <div className="flex justify-between gap-2">
             <span className="text-muted">
               Livraison · {order.customer.commune} ({order.zone.name})
@@ -638,6 +679,12 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="text-muted">Articles ({count})</span>
             <span className="font-medium">{formatDualPrice(totals)}</span>
           </div>
+          {promo ? (
+            <div className="flex items-center justify-between gap-2 text-success">
+              <span>Code {promo.code}</span>
+              <span className="font-medium">− {formatDualPrice(promo.discount)}</span>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted">Livraison</span>
             <span className="font-medium">{zone ? formatDualPrice(zone.fee) : "selon la commune"}</span>
@@ -646,6 +693,56 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             <span className="font-semibold">Total</span>
             <PriceStack price={grandTotal} size="lg" />
           </div>
+        </div>
+
+        <div className="space-y-1 border-t border-line pt-3">
+          <label htmlFor="code-promo" className="text-sm font-medium">
+            Code promo
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="code-promo"
+              value={promoInput}
+              maxLength={20}
+              autoCapitalize="characters"
+              autoComplete="off"
+              onChange={(event) => setPromoInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void checkPromo(promoInput);
+                }
+              }}
+              className="min-h-11 w-full rounded-xl border border-line bg-surface-solid px-3 text-sm uppercase outline-none focus:border-accent"
+            />
+            {promo ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setPromo(null);
+                  setPromoInput("");
+                  setPromoError(null);
+                }}
+              >
+                Retirer
+              </button>
+            ) : (
+              <button type="button" className="btn btn-ghost" disabled={checkingPromo || !promoInput.trim()} onClick={() => void checkPromo(promoInput)}>
+                {checkingPromo ? "…" : "Appliquer"}
+              </button>
+            )}
+          </div>
+          {promo ? (
+            <p className="text-xs text-success" role="status">
+              Code {promo.code} appliqué. La réduction est confirmée au moment de la commande.
+            </p>
+          ) : null}
+          {promoError ? (
+            <p className="text-xs text-danger" role="alert">
+              {promoError}
+            </p>
+          ) : null}
         </div>
 
         {submitError ? (

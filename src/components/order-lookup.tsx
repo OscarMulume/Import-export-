@@ -220,6 +220,12 @@ export function OrderLookup() {
                 <span className="font-medium">{formatDualPrice(item.lineTotal)}</span>
               </li>
             ))}
+            {result.promoCode && result.discount ? (
+              <li className="flex items-start justify-between gap-2 text-success">
+                <span>Code promo {result.promoCode}</span>
+                <span className="font-medium">− {formatDualPrice(result.discount)}</span>
+              </li>
+            ) : null}
             <li className="flex items-start justify-between gap-2">
               <span className="text-muted">
                 Livraison · {result.customer.commune} ({result.zone.name})

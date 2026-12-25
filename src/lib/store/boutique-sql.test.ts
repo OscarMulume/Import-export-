@@ -37,6 +37,7 @@ const NUMEROS = readFileSync(
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const PROMO = readFileSync(join(process.cwd(), "supabase/migrations/20261225000500_codes_promo.sql"), "utf8");
 const AVIS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000400_avis.sql"), "utf8");
 const EMAILS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000300_email_clients.sql"), "utf8");
 const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
@@ -62,6 +63,7 @@ async function migrateAll() {
   await db.exec(JOURNAL);
   await db.exec(EMAILS);
   await db.exec(AVIS);
+  await db.exec(PROMO);
 }
 
 const USERS = {
@@ -192,6 +194,7 @@ beforeEach(async () => {
     delete from public.ie_customer_addresses;
     delete from public.ie_customer_emails;
     delete from public.ie_reviews;
+    delete from public.ie_promo_codes;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
     delete from public.ie_audit_log;
@@ -1584,6 +1587,94 @@ describe("avis clients vérifiés (PostgreSQL)", () => {
   it("la migration se rejoue sans erreur", async () => {
     await db.exec(AVIS);
     const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_reviews', 'select') as ok");
+    expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("codes promo (PostgreSQL)", () => {
+  type Placed = OrderJson & { discount: { usd: number; cdf: number }; promoCode: string | null };
+
+  // D'autres tests rejouent des migrations plus anciennes (ie_place_order, ie_order_json) : on remet la dernière.
+  beforeAll(async () => {
+    await db.exec(PROMO);
+  });
+
+  async function addCode(sql: string) {
+    await as("admin", () => db.exec(sql));
+  }
+  async function orderWith(code: string | null, slug = "sac-a-dos-urbain", quantity = 2): Promise<Placed> {
+    const id = await productId(slug);
+    return (await placeOrder([{ productId: id, quantity }], "cash", { ...customer, promoCode: code } as typeof customer)) as Placed;
+  }
+  async function uses(code: string): Promise<number> {
+    return (await db.query<{ uses: number }>("select uses from public.ie_promo_codes where code = $1", [code])).rows[0].uses;
+  }
+
+  it("applique un pourcentage sur les articles seulement, recalculé par la base", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent) values ('NOEL10', 'percent', 10)");
+    const plain = await orderWith(null);
+    const order = await orderWith(" noel10 ");
+    expect(order.promoCode).toBe("NOEL10");
+    expect(Number(order.discount.usd)).toBeCloseTo(Number(plain.subtotal.usd) * 0.1, 2);
+    expect(Number(order.totals.usd)).toBeCloseTo(Number(plain.totals.usd) - Number(order.discount.usd), 2);
+    expect(Number(order.delivery.usd)).toBe(Number(plain.delivery.usd));
+    expect(Number(order.totals.cdf)).toBe(Number(plain.totals.cdf) - Number(order.discount.cdf));
+    expect(await uses("NOEL10")).toBe(1);
+  });
+
+  it("un montant fixe ne dépasse jamais le sous-total", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, amount_usd, amount_cdf) values ('GROS', 'amount', 9999, 99999999)");
+    const order = await orderWith("GROS", "sac-a-dos-urbain", 1);
+    expect(Number(order.discount.usd)).toBe(Number(order.subtotal.usd));
+    expect(Number(order.totals.usd)).toBe(Number(order.delivery.usd));
+  });
+
+  it("refuse un code inconnu, éteint, pas commencé, expiré, épuisé ou sous le minimum", async () => {
+    await expect(orderWith("RIEN")).rejects.toThrow(/PROMO_INVALID/);
+    await addCode(`insert into public.ie_promo_codes (code, kind, percent, active) values ('ETEINT', 'percent', 5, false);
+      insert into public.ie_promo_codes (code, kind, percent, starts_at) values ('DEMAIN', 'percent', 5, now() + interval '1 day');
+      insert into public.ie_promo_codes (code, kind, percent, starts_at, ends_at) values ('FINI', 'percent', 5, now() - interval '2 days', now() - interval '1 day');
+      insert into public.ie_promo_codes (code, kind, percent, max_uses) values ('UNEFOIS', 'percent', 5, 1);
+      insert into public.ie_promo_codes (code, kind, percent, min_subtotal_usd) values ('MIN500', 'percent', 5, 500);`);
+    await expect(orderWith("ETEINT")).rejects.toThrow(/PROMO_INVALID/);
+    await expect(orderWith("DEMAIN")).rejects.toThrow(/PROMO_INVALID/);
+    await expect(orderWith("FINI")).rejects.toThrow(/PROMO_EXPIRED/);
+    await expect(orderWith("MIN500")).rejects.toThrow(/PROMO_MIN_NOT_MET:500/);
+    await orderWith("UNEFOIS");
+    await expect(orderWith("UNEFOIS")).rejects.toThrow(/PROMO_USED_UP/);
+  });
+
+  it("une commande refusée ne consomme rien, une commande annulée rend son utilisation", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent, max_uses) values ('RENDU', 'percent', 5, 1)");
+    await expect(orderWith("RENDU", "sac-a-dos-urbain", 999)).rejects.toThrow();
+    expect(await uses("RENDU")).toBe(0);
+    const order = await orderWith("RENDU");
+    expect(await uses("RENDU")).toBe(1);
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'cancelled')", [order.reference]));
+    expect(await uses("RENDU")).toBe(0);
+  });
+
+  it("le site peut vérifier un code mais jamais lire la liste ; l'équipe les gère", async () => {
+    await addCode("insert into public.ie_promo_codes (code, kind, percent) values ('VOIR', 'percent', 20)");
+    const preview = await as("anon", async () =>
+      (await db.query<{ r: { discount: { usd: number } } }>("select public.ie_promo_preview('voir', 50, 140000) as r")).rows[0].r,
+    );
+    expect(Number(preview.discount.usd)).toBe(10);
+    await expect(as("anon", () => db.query("select * from public.ie_promo_codes"))).rejects.toThrow();
+    await expect(as("stranger", async () => (await db.query("select * from public.ie_promo_codes")).rows)).resolves.toEqual([]);
+    await expect(
+      as("anon", () => db.query("insert into public.ie_promo_codes (code, kind, percent) values ('PIRATE', 'percent', 90)")),
+    ).rejects.toThrow();
+    await expect(
+      as("admin", () => db.query("insert into public.ie_promo_codes (code, kind, percent) values ('TROP', 'percent', 95)")),
+    ).rejects.toThrow();
+    const log = await db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log where entity = 'ie_promo_codes'");
+    expect(log.rows[0].n).toBe(1);
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(PROMO);
+    const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_promo_codes', 'select') as ok");
     expect(res.rows[0].ok).toBe(false);
   });
 });

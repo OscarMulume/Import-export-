@@ -15,6 +15,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 6. Journal des actions, traçabilité (demande d'Oscar du 25/12, point 12) | `supabase/migrations/20261225000200_journal.sql`, `lib/audit.ts`, `components/admin/journal-panel.tsx`, onglet Journal | 306 verts (8 nouveaux, dont 5 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 7. Vérification par e-mail et envoi réel des SMS et e-mails (demande d'Oscar du 25/12) | `supabase/migrations/20261225000300_email_clients.sql`, `supabase/functions/_shared/messaging.ts`, `supabase/functions/customer-code/` (fonction et README), `lib/customer-account.ts`, `components/customer-account-panel.tsx`, les deux sources de données | 331 verts (25 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction non déployée, aucun compte ouvert, aucune clé (ARRÊT)** |
 | 8. Avis clients vérifiés et modérés (point 6) | `supabase/migrations/20261225000400_avis.sql`, `lib/reviews.ts`, `components/stars.tsx`, `product-reviews.tsx`, `review-form.tsx`, `admin/reviews-panel.tsx`, fiche produit, suivi de commande, onglet Avis clients | 339 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
+| 9. Codes promo (point 5) et correction des variantes à la commande | `supabase/migrations/20261225000500_codes_promo.sql` (générée par un script depuis la fonction de commande des variantes), `lib/promo-codes.ts`, `components/admin/promo-codes-panel.tsx`, commande, suivi, administration des commandes | 350 verts (11 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -125,4 +126,21 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
   note au clavier avec des cibles de 44 px.
 - Pas encore fait : les étoiles sur les cartes du catalogue (le résumé est prêt côté base : `ie_review_summaries`).
 - **ARRÊT :** appliquer `20261225000400_avis.sql` (après `000200`).
+
+### 9. Codes promo
+
+- L'équipe crée des codes dans le nouvel onglet **Codes promo** : pourcentage de 1 à 90 %, ou montant fixe en USD
+  et en FC ; début, fin, minimum d'achat et nombre d'utilisations facultatifs. Chaque création ou changement est
+  noté au journal.
+- Le client tape le code dans « Votre commande » ; la réduction s'affiche, puis la base la **recalcule** sur ses
+  propres prix au moment de la commande. Elle porte sur les articles seulement, jamais sur la livraison, et ne
+  dépasse jamais le sous-total. Le code est compté dans la même opération que la commande ; une commande annulée
+  (à la main ou faute de paiement) rend son utilisation.
+- Le site peut seulement vérifier un code : la liste des codes n'est lisible que par l'équipe.
+- Limite connue : quelqu'un pourrait essayer des codes un par un sur la vérification. Choisir des codes peu
+  devinables pour les grosses réductions et mettre un nombre d'utilisations.
+- **Correction trouvée en route :** la page de commande n'envoyait pas la taille ou la couleur choisie, donc un
+  produit à variantes aurait été refusé à la commande. C'est corrigé et couvert par un test.
+- Pas fait : liste d'envies (à faire après la précommande si Oscar la veut toujours).
+- **ARRÊT :** appliquer `20261225000500_codes_promo.sql` (après `000000` et `000200`).
 

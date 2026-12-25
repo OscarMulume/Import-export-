@@ -3,6 +3,8 @@ import type { Product, ProductVariant } from "../catalogue";
 import type { CodeChannel, SavedAddress, SavedAddressDraft } from "../customer-account";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
+import type { Money } from "../money";
+import { normalizeCode, promoErrorMessage, validatePromoDraft, type PromoCode, type PromoDraft } from "../promo-codes";
 import { isReviewStatus, type ReviewInput, type ReviewStatus, type ReviewSummary } from "../reviews";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
 import { isValidReleaseHours } from "../stock-release";
@@ -118,6 +120,22 @@ function mapChatThreadRow(row: Row): ChatThread {
     lastMessageAt: str(row.last_message_at),
     lastPreview: str(row.last_preview),
     createdAt: str(row.created_at),
+  };
+}
+
+function mapPromoRow(row: Row): PromoCode {
+  return {
+    code: str(row.code),
+    kind: row.kind === "amount" ? "amount" : "percent",
+    percent: row.percent === null || row.percent === undefined ? null : num(row.percent),
+    amount: row.amount_usd === null || row.amount_usd === undefined ? null : { usd: num(row.amount_usd), cdf: num(row.amount_cdf) },
+    minSubtotalUsd: num(row.min_subtotal_usd),
+    startsAt: str(row.starts_at) || null,
+    endsAt: str(row.ends_at) || null,
+    maxUses: row.max_uses === null || row.max_uses === undefined ? null : num(row.max_uses),
+    uses: num(row.uses),
+    active: row.active !== false,
+    note: str(row.note),
   };
 }
 
@@ -344,6 +362,7 @@ export function mapOrderJson(value: unknown): Order {
       lineTotal: money(item.lineTotal),
     })),
     subtotal: money(o.subtotal),
+    ...(o.promoCode ? { promoCode: str(o.promoCode), discount: money(o.discount) } : {}),
     delivery: money(o.delivery),
     totals: money(o.totals),
     paymentMethod: isPaymentMethodId(method) ? method : "cash",
@@ -381,6 +400,9 @@ export function mapOrderRow(row: Row): Order {
         lineTotal: { usd: num(item.line_usd), cdf: num(item.line_cdf) },
       })),
     subtotal: { usd: num(row.subtotal_usd), cdf: num(row.subtotal_cdf) },
+    ...(row.promo_code
+      ? { promoCode: str(row.promo_code), discount: { usd: num(row.discount_usd), cdf: num(row.discount_cdf) } }
+      : {}),
     delivery: { usd: num(row.delivery_usd), cdf: num(row.delivery_cdf) },
     totals: { usd: num(row.total_usd), cdf: num(row.total_cdf) },
     paymentMethod: isPaymentMethodId(method) ? method : "cash",
@@ -480,6 +502,9 @@ export function toStoreError(error: unknown): StoreError {
   }
   if (message.includes("SESSION_EXPIRED"))
     return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+  if (/PROMO_[A-Z_]+/.test(message)) {
+    return new StoreError("UNKNOWN", promoErrorMessage(message.match(/PROMO_[A-Z_]+(:[\d.]+)?/)?.[0] ?? "PROMO_INVALID"));
+  }
   if (message.includes("NOT_DELIVERED")) return new StoreError("UNKNOWN", "Vous pourrez donner votre avis une fois la commande livrée.");
   if (message.includes("ALREADY_REVIEWED")) return new StoreError("UNKNOWN", "Vous avez déjà donné votre avis sur ce produit. Merci !");
   if (message.includes("NOT_IN_ORDER")) return new StoreError("UNKNOWN", "Ce produit ne fait pas partie de la commande.");
@@ -651,6 +676,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           commune: input.customer.commune.trim(),
           address: input.customer.address.trim(),
           notes: input.customer.notes?.trim() || null,
+          promoCode: input.promoCode ? normalizeCode(input.promoCode) : null,
         },
         p_items: input.lines.map((line) =>
           line.variantId
@@ -891,6 +917,52 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
         entityId: str(row.entity_id) || null,
         changes: (row.changes && typeof row.changes === "object" ? row.changes : {}) as AuditEntry["changes"],
       }));
+    },
+
+    async previewPromo(code: string, subtotal: Money) {
+      const data = await rpc<Row>("ie_promo_preview", { p_code: normalizeCode(code), p_subtotal_usd: subtotal.usd, p_subtotal_cdf: subtotal.cdf });
+      return {
+        code: str(data.code),
+        kind: data.kind === "amount" ? ("amount" as const) : ("percent" as const),
+        percent: data.percent === null || data.percent === undefined ? null : num(data.percent),
+        discount: money(data.discount),
+      };
+    },
+
+    async listPromoCodes() {
+      const { data, error } = await client.from("ie_promo_codes").select("*").order("created_at", { ascending: false });
+      // Sans la migration des codes promo, la liste est vide.
+      if (error) return [];
+      return ((data ?? []) as Row[]).map(mapPromoRow);
+    },
+
+    async savePromoCode(draft: PromoDraft) {
+      const problem = validatePromoDraft(draft);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const fields = {
+        kind: draft.kind,
+        percent: draft.kind === "percent" ? draft.percent : null,
+        amount_usd: draft.kind === "amount" ? draft.amount?.usd ?? null : null,
+        amount_cdf: draft.kind === "amount" ? draft.amount?.cdf ?? null : null,
+        min_subtotal_usd: draft.minSubtotalUsd,
+        starts_at: draft.startsAt,
+        ends_at: draft.endsAt,
+        max_uses: draft.maxUses,
+        active: draft.active,
+        note: draft.note.trim(),
+      };
+      const existing = await client.from("ie_promo_codes").select("code").eq("code", draft.code).maybeSingle();
+      const query = existing.data
+        ? client.from("ie_promo_codes").update(fields).eq("code", draft.code).select("*").single()
+        : client.from("ie_promo_codes").insert({ code: draft.code, ...fields }).select("*").single();
+      const { data, error } = await query;
+      if (error) throw toStoreError(error);
+      return mapPromoRow(data as Row);
+    },
+
+    async deletePromoCode(code: string) {
+      const { error } = await client.from("ie_promo_codes").delete().eq("code", code);
+      if (error) throw toStoreError(error);
     },
 
     async reviewSummaries() {
