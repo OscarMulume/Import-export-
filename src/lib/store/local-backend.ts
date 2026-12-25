@@ -1,4 +1,4 @@
-import type { Product } from "../catalogue";
+import { activeVariants, hasVariants, sellableStock, type Product, type ProductVariant } from "../catalogue";
 import { resolveCart } from "../cart";
 import { isValidQuantity } from "../money";
 import {
@@ -60,6 +60,7 @@ import {
   type StoreSettings,
   type StoreSnapshot,
   type TeamMember,
+  type VariantDraft,
 } from "./types";
 
 export const LOCAL_STORE_KEY = "ie.store.v2";
@@ -343,10 +344,22 @@ export function createLocalBackend(
     return orders.findIndex((order) => order.reference === normalized);
   }
 
+  /** Stock d'un produit à variantes = somme de ses variantes actives (même règle que la base). */
+  function syncStock(product: Product): void {
+    if (hasVariants(product)) product.stock = sellableStock(product);
+  }
+
   function restock(snapshot: StoreSnapshot, order: Order): void {
     for (const item of order.items) {
       const product = snapshot.products.find((p) => p.id === item.productId);
-      if (product) product.stock += item.quantity;
+      if (!product) continue;
+      const variant = item.variantId ? product.variants?.find((v) => v.id === item.variantId) : undefined;
+      if (variant) {
+        variant.stock += item.quantity;
+        syncStock(product);
+      } else {
+        product.stock += item.quantity;
+      }
     }
   }
 
@@ -405,10 +418,16 @@ export function createLocalBackend(
         if (!isValidQuantity(line.quantity)) {
           throw new StoreError("UNKNOWN", "Quantité invalide.");
         }
-        if (product.stock < line.quantity) {
+        const variant = hasVariants(product) ? activeVariants(product).find((v) => v.id === line.variantId) : undefined;
+        if (hasVariants(product) && !variant) {
+          throw new StoreError("VARIANT_REQUIRED", `Choisissez une taille ou une couleur pour « ${product.name} ».`);
+        }
+        const available = variant ? variant.stock : product.stock;
+        const label = variant ? `${product.name} — ${variant.label}` : product.name;
+        if (available < line.quantity) {
           throw new StoreError(
             "OUT_OF_STOCK",
-            `Stock insuffisant pour « ${product.name} » (${product.stock} disponible${product.stock > 1 ? "s" : ""}).`,
+            `Stock insuffisant pour « ${label} » (${available} disponible${available > 1 ? "s" : ""}).`,
           );
         }
       }
@@ -434,7 +453,14 @@ export function createLocalBackend(
 
       for (const line of input.lines) {
         const product = snapshot.products.find((p) => p.id === line.productId);
-        if (product) product.stock -= line.quantity;
+        if (!product) continue;
+        const variant = line.variantId ? product.variants?.find((v) => v.id === line.variantId) : undefined;
+        if (variant) {
+          variant.stock -= line.quantity;
+          syncStock(product);
+        } else {
+          product.stock -= line.quantity;
+        }
       }
 
       writeSnapshot(snapshot);
@@ -597,12 +623,68 @@ export function createLocalBackend(
       const snapshot = readSnapshot();
       const product = snapshot.products.find((p) => p.id === productId);
       if (!product) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      if (hasVariants(product)) {
+        throw new StoreError("UNKNOWN", "Ce produit a des tailles ou des couleurs : réglez le stock de chacune.");
+      }
       if (product.stock + delta < 0) {
         throw new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
       }
       product.stock += delta;
       writeSnapshot(snapshot);
       return product.stock;
+    },
+
+    async saveVariant(productId: string, draft: VariantDraft) {
+      const label = draft.label.trim();
+      if (label.length < 1 || label.length > 60) throw new StoreError("UNKNOWN", "Donnez un libellé (60 caractères au plus).");
+      const snapshot = readSnapshot();
+      const product = snapshot.products.find((p) => p.id === productId);
+      if (!product) throw new StoreError("NOT_FOUND", "Produit introuvable.");
+      const variants = product.variants ?? [];
+      if (variants.some((v) => v.label.toLowerCase() === label.toLowerCase() && v.id !== draft.id)) {
+        throw new StoreError("UNKNOWN", "Ce produit a déjà une variante avec ce libellé.");
+      }
+      const fields = {
+        label,
+        size: draft.size?.trim() || undefined,
+        color: draft.color?.trim() || undefined,
+        sort: draft.sort,
+        active: draft.active,
+      };
+      let saved: ProductVariant;
+      if (draft.id) {
+        const index = variants.findIndex((v) => v.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Variante introuvable.");
+        saved = { ...variants[index], ...fields };
+        variants[index] = saved;
+      } else {
+        let n = variants.length + 1;
+        while (variants.some((v) => v.id === `${product.id}-v${n}`)) n += 1;
+        saved = { id: `${product.id}-v${n}`, stock: 0, ...fields };
+        variants.push(saved);
+      }
+      product.variants = variants;
+      syncStock(product);
+      writeSnapshot(snapshot);
+      return saved;
+    },
+
+    async adjustVariantStock(variantId: string, delta: number, reason: StockReason) {
+      if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 100000) {
+        throw new StoreError("UNKNOWN", "Quantité invalide.");
+      }
+      if (reason !== "restock" && reason !== "correction") {
+        throw new StoreError("UNKNOWN", "Motif invalide.");
+      }
+      const snapshot = readSnapshot();
+      const product = snapshot.products.find((p) => p.variants?.some((v) => v.id === variantId));
+      const variant = product?.variants?.find((v) => v.id === variantId);
+      if (!product || !variant) throw new StoreError("NOT_FOUND", "Variante introuvable.");
+      if (variant.stock + delta < 0) throw new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
+      variant.stock += delta;
+      syncStock(product);
+      writeSnapshot(snapshot);
+      return variant.stock;
     },
 
     async uploadImage(file: Blob) {

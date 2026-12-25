@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Product } from "../catalogue";
+import type { Product, ProductVariant } from "../catalogue";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
@@ -46,6 +46,7 @@ import {
   type PlaceOrderInput,
   type ProductDraft,
   type StockReason,
+  type VariantDraft,
   type StoreBackend,
   type StoreSettings,
   type StoreSnapshot,
@@ -163,6 +164,30 @@ export function mapProductRow(row: Row): Product {
     demo: row.demo === true,
     tone: { from: str(row.tone_from) || "#334155", to: str(row.tone_to) || "#0ea5e9" },
   };
+}
+
+export function mapVariantRow(row: Row): ProductVariant {
+  return {
+    id: str(row.id),
+    label: str(row.label),
+    size: str(row.size) || undefined,
+    color: str(row.color) || undefined,
+    stock: Math.max(0, Math.floor(num(row.stock))),
+    active: row.active === true,
+    sort: Math.floor(num(row.sort)),
+  };
+}
+
+/** Rattache les variantes à leur produit (sans la table, migration pas encore appliquée : aucune variante). */
+export function withVariants(products: Product[], rows: Row[]): Product[] {
+  if (rows.length === 0) return products;
+  const byProduct = new Map<string, ProductVariant[]>();
+  for (const row of rows) {
+    const list = byProduct.get(str(row.product_id)) ?? [];
+    list.push(mapVariantRow(row));
+    byProduct.set(str(row.product_id), list);
+  }
+  return products.map((product) => (byProduct.has(product.id) ? { ...product, variants: byProduct.get(product.id) } : product));
 }
 
 export function mapZoneRow(row: Row): DeliveryZone {
@@ -395,6 +420,17 @@ export function toStoreError(error: unknown): StoreError {
       name ? `Stock insuffisant pour « ${name} ». Réduisez la quantité.` : "Stock insuffisant.",
     );
   }
+  if (/VARIANT_REQUIRED:?(.*)/.test(message)) {
+    const name = message.split("VARIANT_REQUIRED:")[1]?.trim();
+    return new StoreError(
+      "VARIANT_REQUIRED",
+      name ? `Choisissez une taille ou une couleur pour « ${name} ».` : "Choisissez une taille ou une couleur.",
+    );
+  }
+  if (message.includes("USE_VARIANT_STOCK"))
+    return new StoreError("UNKNOWN", "Ce produit a des tailles ou des couleurs : réglez le stock de chacune.");
+  if (message.includes("DUPLICATE_VARIANT")) return new StoreError("UNKNOWN", "Ce produit a déjà une variante avec ce libellé.");
+  if (message.includes("NEGATIVE_STOCK")) return new StoreError("UNKNOWN", "Le stock ne peut pas devenir négatif.");
   if (message.includes("PRODUCT_UNAVAILABLE"))
     return new StoreError("PRODUCT_UNAVAILABLE", "Un article n’est plus disponible. Mettez à jour votre panier.");
   if (message.includes("UNKNOWN_COMMUNE"))
@@ -524,16 +560,17 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
 
     async loadSnapshot(): Promise<StoreSnapshot> {
       await releaseExpiredOrders();
-      const [products, zones, settings, slides] = await Promise.all([
+      const [products, zones, settings, slides, variants] = await Promise.all([
         client.from("ie_products").select("*").order("sort").order("name"),
         client.from("ie_delivery_zones").select("*").order("sort"),
         client.from("ie_settings").select("*").eq("id", 1).maybeSingle(),
         client.from("ie_promo_slides").select("*").order("position").limit(50),
+        client.from("ie_product_variants").select("*").order("sort").limit(2000),
       ]);
       const error = products.error ?? zones.error ?? settings.error;
       if (error) throw toStoreError(error);
       return {
-        products: (products.data ?? []).map(mapProductRow),
+        products: withVariants((products.data ?? []).map(mapProductRow), variants.error ? [] : ((variants.data ?? []) as Row[])),
         // Sans la table (migration pas encore appliquée), la boutique marche sans carrousel.
         slides: slides.error ? [] : (slides.data ?? []).map(mapSlideRow),
         zones: (zones.data ?? []).map(mapZoneRow),
@@ -552,7 +589,11 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
           address: input.customer.address.trim(),
           notes: input.customer.notes?.trim() || null,
         },
-        p_items: input.lines.map((line) => ({ productId: line.productId, quantity: line.quantity })),
+        p_items: input.lines.map((line) =>
+          line.variantId
+            ? { productId: line.productId, quantity: line.quantity, variantId: line.variantId }
+            : { productId: line.productId, quantity: line.quantity },
+        ),
         p_payment_method: input.paymentMethod,
       });
       return mapOrderJson(data);
@@ -694,6 +735,28 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async adjustStock(productId: string, delta: number, reason: StockReason, note?: string) {
       return rpc<number>("ie_adjust_stock", {
         p_product_id: productId,
+        p_delta: delta,
+        p_reason: reason,
+        p_note: note?.trim() || null,
+      });
+    },
+
+    async saveVariant(productId: string, draft: VariantDraft) {
+      const data = await rpc<Row>("ie_save_variant", {
+        p_product_id: productId,
+        p_id: draft.id ?? null,
+        p_label: draft.label.trim(),
+        p_size: draft.size?.trim() || null,
+        p_color: draft.color?.trim() || null,
+        p_sort: draft.sort,
+        p_active: draft.active,
+      });
+      return mapVariantRow(data);
+    },
+
+    async adjustVariantStock(variantId: string, delta: number, reason: StockReason, note?: string) {
+      return rpc<number>("ie_adjust_variant_stock", {
+        p_variant_id: variantId,
         p_delta: delta,
         p_reason: reason,
         p_note: note?.trim() || null,

@@ -10,6 +10,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 |---|---|---|---|---|
 | 1. Recherche, filtres et tri du catalogue | `lib/catalogue-filter.ts`, `components/catalogue-browser.tsx`, `product-grid.tsx`, pages Catalogue et rayon | 264 verts (12 nouveaux), lint et typecheck verts | `recherche-catalogue-2026-12-25` (local) | branche oui |
 | 2. Vérifications à chaque demande de fusion (point 13) | `.github/workflows/ci.yml` | lint, typecheck, tests et build statique sur GitHub : verts sur la PR #6 | — | branche oui |
+| 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
 
@@ -23,3 +24,26 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 - Poids : page Catalogue 212,8 → 216,0 Ko gzip de JS/CSS (avec les étapes du 24/12).
 - **Non fait : filtre « délai d'arrivée ».** Les produits n'ont aucun champ de délai aujourd'hui ; il viendra avec
   le point 7 du prompt (date calculée depuis les achats en cours, jamais inventée).
+
+### 3. Variantes produit (taille, couleur) avec un stock chacune
+
+- **Fiche produit :** le client choisit sa taille ou sa couleur avant « Ajouter au panier » ; une variante épuisée
+  est barrée et ne se choisit pas ; s'il n'y en a qu'une, elle est choisie d'office. La carte du catalogue mène à la
+  fiche (« Choisir taille ou couleur »).
+- **Panier et commande :** une ligne par variante (deux tailles du même t-shirt = deux lignes), stock vérifié sur la
+  variante, ligne de commande nommée « Produit — Variante » (visible partout : suivi, administration, messages).
+- **Administration :** dans Produits et stock, « Ajouter des tailles ou des couleurs » (taille, couleur, libellé),
+  stock de chaque variante (+ Arrivage / − Retirer, tracé), « Cacher » une variante. Le stock du produit devient la
+  somme de ses variantes ; régler le stock du produit entier est alors refusé.
+- **Base (migration écrite et testée dans PGlite, NON appliquée) :** `20261225000000_variantes.sql`. Table
+  `ie_product_variants` (lecture publique des variantes actives, aucune écriture directe), `ie_place_order`
+  redéfinie (variante obligatoire, stock verrouillé puis décrémenté), retour du stock des variantes à toute
+  annulation (par l'équipe ou automatique), `ie_save_variant` et `ie_adjust_variant_stock` réservées à l'équipe.
+  Correction au passage : une annulation avec deux lignes du même produit remettait une seule ligne en stock
+  (`update … from`) ; pour un produit à variantes, le stock est maintenant recalculé.
+- **Tant que la migration n'est pas appliquée,** le site publié fonctionne comme avant (aucune variante lue).
+- **Limite :** l'arrivée d'un achat fournisseur s'ajoute au produit, pas à une variante (TODO : arrivages par
+  variante) ; pour un produit à variantes, l'équipe règle le stock de chaque variante.
+- **Commande pour l'appliquer (après le oui d'Oscar) :** appliquer le fichier
+  `supabase/migrations/20261225000000_variantes.sql` sur le projet `pos-pro-msec` (carte de validation Supabase),
+  puis la requête de vérification en fin de fichier.

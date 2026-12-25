@@ -33,8 +33,8 @@ export function CartView() {
   return (
     <div className="mt-6 grid gap-6 lg:grid-cols-[1.6fr_1fr]">
       <ul className="space-y-3">
-        {resolved.map(({ product, quantity, lineTotal }) => (
-          <li key={product.id} className="card flex gap-3 p-3">
+        {resolved.map(({ key, product, variant, available, quantity, lineTotal }) => (
+          <li key={key} className="card flex gap-3 p-3">
             <Link
               href={productHref(product)}
               className="w-24 shrink-0 overflow-hidden rounded-xl"
@@ -52,13 +52,14 @@ export function CartView() {
                   <span className="badge bg-warning/10 text-warning">Prix démo</span>
                 ) : null}
               </div>
+              {variant ? <p className="text-sm font-medium">{variant.label}</p> : null}
               <p className="text-price text-xs font-medium text-muted">{formatDualPrice(product.price)} l’unité</p>
               <PriceStack price={lineTotal} align="left" />
-              {quantity > product.stock ? (
+              {quantity > available ? (
                 <p className="text-xs text-danger">
-                  {product.stock === 0
+                  {available === 0
                     ? "Cet article est en rupture de stock : retirez-le pour commander."
-                    : `Seulement ${product.stock} disponible${product.stock > 1 ? "s" : ""}.`}
+                    : `Seulement ${available} disponible${available > 1 ? "s" : ""}.`}
                 </p>
               ) : null}
 
@@ -67,7 +68,7 @@ export function CartView() {
                   <button
                     type="button"
                     className="grid h-11 w-11 place-items-center rounded-full text-lg leading-none hover:bg-surface-alt disabled:opacity-40"
-                    onClick={() => setQuantity(product.id, quantity - 1)}
+                    onClick={() => setQuantity(key, quantity - 1)}
                     disabled={quantity <= 1}
                     aria-label={`Diminuer la quantité de ${product.name}`}
                   >
@@ -79,8 +80,8 @@ export function CartView() {
                   <button
                     type="button"
                     className="grid h-11 w-11 place-items-center rounded-full text-lg leading-none hover:bg-surface-alt disabled:opacity-40"
-                    onClick={() => setQuantity(product.id, quantity + 1)}
-                    disabled={quantity >= product.stock}
+                    onClick={() => setQuantity(key, quantity + 1)}
+                    disabled={quantity >= available}
                     aria-label={`Augmenter la quantité de ${product.name}`}
                   >
                     +
@@ -89,7 +90,7 @@ export function CartView() {
                 <button
                   type="button"
                   className="min-h-11 px-2 text-xs font-medium text-danger hover:underline"
-                  onClick={() => remove(product.id)}
+                  onClick={() => remove(key)}
                 >
                   Retirer
                 </button>

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { AddToCartButton } from "@/components/add-to-cart-button";
 import { ProductVisual } from "@/components/product-visual";
 import { StockBadge } from "@/components/stock-badge";
-import type { Product } from "@/lib/catalogue";
+import { hasVariants, type Product } from "@/lib/catalogue";
 import { formatCdf, formatUsd } from "@/lib/money";
 import { categories } from "@/lib/site";
 
@@ -36,7 +36,13 @@ export function ProductCard({ product }: { product: Product }) {
           <StockBadge stock={product.stock} />
         </div>
         <div className="pt-2">
-          <AddToCartButton productId={product.id} stock={product.stock} />
+          {hasVariants(product) ? (
+            <Link href={productHref(product)} className="btn btn-primary w-full">
+              {product.stock > 0 ? "Choisir taille ou couleur" : "Voir les tailles et couleurs"}
+            </Link>
+          ) : (
+            <AddToCartButton productId={product.id} stock={product.stock} />
+          )}
         </div>
       </div>
     </article>

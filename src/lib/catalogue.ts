@@ -8,6 +8,18 @@ import type { CategorySlug } from "./site";
  * (nom, description, prix USD et CDF, photo) avant l'ouverture. Aucun prix ici
  * ne doit être présenté comme définitif : l'interface affiche « Prix démo ».
  */
+/** Taille ou couleur d'un produit, avec son propre stock. */
+export type ProductVariant = {
+  id: string;
+  /** Libellé montré au client : « M · Noir ». */
+  label: string;
+  size?: string;
+  color?: string;
+  stock: number;
+  active: boolean;
+  sort: number;
+};
+
 export type Product = {
   id: string;
   slug: string;
@@ -24,7 +36,24 @@ export type Product = {
   /** true = produit ou prix de démonstration, à remplacer. */
   demo: boolean;
   tone: { from: string; to: string };
+  /** Tailles / couleurs. Si au moins une est active, le client doit en choisir une. */
+  variants?: ProductVariant[];
 };
+
+/** Variantes proposées au client, dans l'ordre choisi par la boutique. */
+export function activeVariants(product: Pick<Product, "variants">): ProductVariant[] {
+  return (product.variants ?? []).filter((v) => v.active).sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label, "fr"));
+}
+
+export function hasVariants(product: Pick<Product, "variants">): boolean {
+  return activeVariants(product).length > 0;
+}
+
+/** Stock vendable : la somme des variantes actives pour un produit à variantes, sinon le stock du produit. */
+export function sellableStock(product: Pick<Product, "stock" | "variants">): number {
+  const variants = activeVariants(product);
+  return variants.length > 0 ? variants.reduce((sum, v) => sum + v.stock, 0) : product.stock;
+}
 
 /** Stock de départ des produits de démonstration (mode local uniquement). */
 export const DEMO_STOCK = 10;

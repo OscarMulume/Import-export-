@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useState } from "react";
 import { AddToCartButton } from "@/components/add-to-cart-button";
 import { ProductVisual } from "@/components/product-visual";
 import { QrCode } from "@/components/qr-code";
 import { StockBadge } from "@/components/stock-badge";
+import { activeVariants } from "@/lib/catalogue";
 import { formatCdf, formatUsd } from "@/lib/money";
 import { productLink } from "@/lib/qr";
 import { categories } from "@/lib/site";
@@ -17,6 +19,7 @@ export function ProductDetail() {
   const slug = useSearchParams().get("slug") ?? "";
   const { products, status, settings } = useStore();
   const base = useSiteBase();
+  const [chosen, setChosen] = useState<string | null>(null);
 
   if (status === "loading") {
     return <p className="mt-6 text-sm text-muted">Chargement du produit…</p>;
@@ -37,6 +40,10 @@ export function ProductDetail() {
   }
 
   const category = categories.find((item) => item.slug === product.category);
+  const variants = activeVariants(product);
+  // Une seule taille / couleur : elle est choisie d'office.
+  const variant = variants.length === 1 ? variants[0] : variants.find((v) => v.id === chosen);
+  const lineStock = variant ? variant.stock : product.stock;
   const question = whatsappLink(
     settings.whatsappNumber,
     `Bonjour, je souhaite des informations sur « ${product.name} ».`,
@@ -86,12 +93,55 @@ export function ProductDetail() {
             <p className="mt-2 text-sm text-muted">
               Frais de livraison selon votre commune, affichés avant de commander.
             </p>
+            {variants.length > 0 ? (
+              <fieldset className="mt-4 space-y-2">
+                <legend className="text-sm font-semibold">Taille ou couleur</legend>
+                <div className="flex flex-wrap gap-2">
+                  {variants.map((item) => {
+                    const selected = variant?.id === item.id;
+                    const empty = item.stock <= 0;
+                    return (
+                      <label
+                        key={item.id}
+                        className={`inline-flex min-h-11 cursor-pointer items-center rounded-full border px-4 text-sm font-medium has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--accent)] ${
+                          selected ? "border-accent bg-accent-soft text-accent-strong" : "border-line bg-surface-solid"
+                        } ${empty ? "cursor-not-allowed text-muted line-through" : ""}`}
+                      >
+                        <input
+                          type="radio"
+                          name={`variante-${product.id}`}
+                          value={item.id}
+                          checked={selected}
+                          disabled={empty}
+                          onChange={() => setChosen(item.id)}
+                          className="sr-only"
+                        />
+                        {item.label}
+                        {empty ? <span className="sr-only"> (épuisé)</span> : null}
+                      </label>
+                    );
+                  })}
+                </div>
+                {variant ? (
+                  <p className="text-xs text-muted" aria-live="polite">
+                    {variant.stock > 3 ? "En stock" : variant.stock > 0 ? `Plus que ${variant.stock}` : "Épuisé"} pour {variant.label}.
+                  </p>
+                ) : null}
+              </fieldset>
+            ) : null}
             <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <AddToCartButton
-                productId={product.id}
-                stock={product.stock}
-                className="btn btn-primary w-full sm:w-auto"
-              />
+              {variants.length > 0 && !variant ? (
+                <button type="button" className="btn btn-primary w-full sm:w-auto" disabled>
+                  Choisissez une taille ou une couleur
+                </button>
+              ) : (
+                <AddToCartButton
+                  productId={product.id}
+                  variantId={variant?.id}
+                  stock={lineStock}
+                  className="btn btn-primary w-full sm:w-auto"
+                />
+              )}
               {question ? (
                 <a href={question} className="btn btn-ghost w-full sm:w-auto" rel="noopener noreferrer">
                   Poser une question sur WhatsApp

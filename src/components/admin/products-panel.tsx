@@ -3,11 +3,11 @@
 import { useState, type FormEvent } from "react";
 import { ProductVisual } from "@/components/product-visual";
 import { StockBadge } from "@/components/stock-badge";
-import type { Product } from "@/lib/catalogue";
+import { hasVariants, type Product, type ProductVariant } from "@/lib/catalogue";
 import { resizeImage } from "@/lib/image";
 import { formatDualPrice } from "@/lib/money";
 import { categories, type CategorySlug } from "@/lib/site";
-import type { ProductDraft, StockReason } from "@/lib/store/types";
+import type { ProductDraft, StockReason, VariantDraft } from "@/lib/store/types";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback, Field, Toggle } from "./fields";
 
@@ -259,7 +259,7 @@ function ProductForm({ initial, onDone }: { initial: ProductDraft; onDone: () =>
   );
 }
 
-function StockAdjuster({ product }: { product: Product }) {
+function StockAdjuster({ product, variant }: { product: Product; variant?: ProductVariant }) {
   const { backend, refresh } = useStore();
   const [quantity, setQuantity] = useState("");
   const [busy, setBusy] = useState(false);
@@ -273,12 +273,10 @@ function StockAdjuster({ product }: { product: Product }) {
     }
     setBusy(true);
     try {
-      const stock = await backend().adjustStock(
-        product.id,
-        sign * amount,
-        reason,
-        reason === "restock" ? "Réception d’un arrivage" : "Correction d’inventaire",
-      );
+      const note = reason === "restock" ? "Réception d’un arrivage" : "Correction d’inventaire";
+      const stock = variant
+        ? await backend().adjustVariantStock(variant.id, sign * amount, reason, note)
+        : await backend().adjustStock(product.id, sign * amount, reason, note);
       setQuantity("");
       setMessage({ text: `Stock mis à jour : ${stock}.`, tone: "ok" });
       await refresh();
@@ -292,11 +290,12 @@ function StockAdjuster({ product }: { product: Product }) {
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={`qte-${product.id}`} className="sr-only">
+        <label htmlFor={`qte-${variant?.id ?? product.id}`} className="sr-only">
           Quantité pour {product.name}
+          {variant ? ` — ${variant.label}` : ""}
         </label>
         <input
-          id={`qte-${product.id}`}
+          id={`qte-${variant?.id ?? product.id}`}
           type="number"
           inputMode="numeric"
           min={1}
@@ -314,6 +313,107 @@ function StockAdjuster({ product }: { product: Product }) {
       </div>
       {message ? <Feedback message={message.text} tone={message.tone} /> : null}
     </div>
+  );
+}
+
+/** Tailles et couleurs d'un produit : ajout, masquage et stock de chacune. */
+function VariantsEditor({ product }: { product: Product }) {
+  const { backend, refresh } = useStore();
+  const [label, setLabel] = useState("");
+  const [size, setSize] = useState("");
+  const [color, setColor] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
+  const variants = [...(product.variants ?? [])].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label, "fr"));
+  const idPrefix = `var-${product.id}`;
+
+  async function save(draft: VariantDraft, done: string) {
+    setBusy(true);
+    try {
+      await backend().saveVariant(product.id, draft);
+      setMessage({ text: done, tone: "ok" });
+      await refresh();
+      return true;
+    } catch (cause) {
+      setMessage({ text: errorMessage(cause), tone: "error" });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function add(event: FormEvent) {
+    event.preventDefault();
+    const name = label.trim() || [size.trim(), color.trim()].filter(Boolean).join(" · ");
+    if (!name) {
+      setMessage({ text: "Indiquez au moins une taille, une couleur ou un libellé.", tone: "error" });
+      return;
+    }
+    const ok = await save(
+      { label: name, size: size.trim() || undefined, color: color.trim() || undefined, sort: variants.length, active: true },
+      `« ${name} » ajoutée. Réglez maintenant son stock.`,
+    );
+    if (ok) {
+      setLabel("");
+      setSize("");
+      setColor("");
+    }
+  }
+
+  return (
+    <details className="w-full rounded-2xl border border-line p-3 text-sm">
+      <summary className="cursor-pointer font-medium">
+        {variants.length > 0 ? `Tailles et couleurs (${variants.filter((v) => v.active).length} en vente)` : "Ajouter des tailles ou des couleurs"}
+      </summary>
+      <p className="mt-2 text-xs text-muted">
+        Dès qu’une taille ou une couleur est en vente, le stock du produit devient la somme des leurs : le client
+        choisit sa variante avant d’ajouter au panier.
+      </p>
+      {variants.length > 0 ? (
+        <ul className="mt-3 space-y-2">
+          {variants.map((variant) => (
+            <li key={variant.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-surface-alt p-2">
+              <div className="min-w-32 flex-1">
+                <p className="font-medium">
+                  {variant.label}
+                  {!variant.active ? <span className="ml-2 badge bg-surface-solid text-muted">Cachée</span> : null}
+                </p>
+                <p className="text-xs text-muted">{variant.stock} en stock</p>
+              </div>
+              <StockAdjuster product={product} variant={variant} />
+              <button
+                type="button"
+                className="btn btn-ghost btn-compact"
+                disabled={busy}
+                onClick={() =>
+                  void save(
+                    { ...variant, active: !variant.active },
+                    variant.active ? `« ${variant.label} » n’est plus proposée.` : `« ${variant.label} » est de nouveau proposée.`,
+                  )
+                }
+              >
+                {variant.active ? "Cacher" : "Proposer"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <form onSubmit={add} className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_1.4fr_auto] sm:items-end">
+        <Field id={`${idPrefix}-taille`} label="Taille">
+          <input id={`${idPrefix}-taille`} value={size} onChange={(e) => setSize(e.target.value)} maxLength={30} className={adminInput} placeholder="M" />
+        </Field>
+        <Field id={`${idPrefix}-couleur`} label="Couleur">
+          <input id={`${idPrefix}-couleur`} value={color} onChange={(e) => setColor(e.target.value)} maxLength={30} className={adminInput} placeholder="Noir" />
+        </Field>
+        <Field id={`${idPrefix}-libelle`} label="Libellé (facultatif)" hint="Sinon : taille · couleur.">
+          <input id={`${idPrefix}-libelle`} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} className={adminInput} />
+        </Field>
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          Ajouter
+        </button>
+      </form>
+      {message ? <Feedback message={message.text} tone={message.tone} /> : null}
+    </details>
   );
 }
 
@@ -376,10 +476,11 @@ export function ProductsPanel() {
                 <span className="text-muted">{product.stock} en stock</span>
               </div>
             </div>
-            <StockAdjuster product={product} />
+            {hasVariants(product) ? null : <StockAdjuster product={product} />}
             <button type="button" className="btn btn-ghost btn-compact" onClick={() => setEditing(toDraft(product))}>
               Modifier
             </button>
+            {product.id ? <VariantsEditor product={product} /> : null}
           </li>
         ))}
       </ul>

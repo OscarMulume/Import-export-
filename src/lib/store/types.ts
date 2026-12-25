@@ -1,4 +1,4 @@
-import type { Product } from "../catalogue";
+import type { Product, ProductVariant } from "../catalogue";
 import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
@@ -111,12 +111,23 @@ export type ProductDraft = {
 
 export type StockReason = "restock" | "correction";
 
+/** Taille / couleur à créer ou modifier (le stock se règle à part, avec adjustVariantStock). */
+export type VariantDraft = {
+  id?: string;
+  label: string;
+  size?: string;
+  color?: string;
+  sort: number;
+  active: boolean;
+};
+
 export type StoreErrorCode =
   | "INVALID_CUSTOMER"
   | "UNKNOWN_COMMUNE"
   | "EMPTY_CART"
   | "OUT_OF_STOCK"
   | "PRODUCT_UNAVAILABLE"
+  | "VARIANT_REQUIRED"
   | "CASH_DISABLED"
   | "TOO_MANY_ORDERS"
   | "TOO_MANY_MESSAGES"
@@ -171,6 +182,8 @@ export interface StoreBackend {
   setOrderStatus(reference: string, status: OrderStatus, note?: string): Promise<Order>;
   saveProduct(draft: ProductDraft): Promise<Product>;
   adjustStock(productId: string, delta: number, reason: StockReason, note?: string): Promise<number>;
+  saveVariant(productId: string, draft: VariantDraft): Promise<ProductVariant>;
+  adjustVariantStock(variantId: string, delta: number, reason: StockReason, note?: string): Promise<number>;
   uploadImage(file: Blob, slug: string): Promise<string>;
   saveZone(zone: DeliveryZone): Promise<DeliveryZone>;
   saveSettings(settings: StoreSettings): Promise<StoreSettings>;

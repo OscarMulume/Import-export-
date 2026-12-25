@@ -573,12 +573,13 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
       <aside className="card h-fit space-y-3 p-5 lg:sticky lg:top-24">
         <h2 className="text-title">Votre commande</h2>
         <ul className="space-y-2 text-sm">
-          {resolved.map(({ product, quantity, lineTotal }) => (
-            <li key={product.id} className="flex items-start justify-between gap-2">
+          {resolved.map(({ key, product, variant, available, quantity, lineTotal }) => (
+            <li key={key} className="flex items-start justify-between gap-2">
               <span className="text-muted">
-                {product.name} × {quantity}
-                {quantity > product.stock ? (
-                  <span className="block text-xs text-danger">Stock disponible : {product.stock}</span>
+                {product.name}
+                {variant ? ` — ${variant.label}` : ""} × {quantity}
+                {quantity > available ? (
+                  <span className="block text-xs text-danger">Stock disponible : {available}</span>
                 ) : null}
               </span>
               <span className="text-right font-medium">{formatDualPrice(lineTotal)}</span>
