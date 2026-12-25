@@ -1,11 +1,77 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { courierLink, describeAge, positionAge, validateCourierName, type DeliveryTracking } from "@/lib/delivery";
 import { courierMessage, customerMessage, siteBase, smsLink, whatsappMessageLink } from "@/lib/notify";
 import type { Order } from "@/lib/order";
+import type { NotifyChannels, NotifyResult, StoreBackend } from "@/lib/store/types";
 import { useStore } from "@/lib/store-context";
 import { adminInput, errorMessage, Feedback } from "./fields";
+
+// Un seul appel par page pour savoir si l'envoi automatique est ouvert.
+const channelsCache = new WeakMap<StoreBackend, Promise<NotifyChannels>>();
+
+function loadChannels(backend: StoreBackend): Promise<NotifyChannels> {
+  let pending = channelsCache.get(backend);
+  if (!pending) {
+    pending = backend.notifyChannels().catch(() => ({ enabled: false, sms: false, email: false }));
+    channelsCache.set(backend, pending);
+  }
+  return pending;
+}
+
+export function describeResult(result: NotifyResult): string {
+  const parts: string[] = [];
+  for (const [label, value] of [["SMS", result.sms], ["E-mail", result.email]] as const) {
+    if (!value) continue;
+    if (value.sent) parts.push(`${label} envoyé${value.to ? ` (${value.to})` : ""}`);
+    else if (value.reason === "ALREADY_SENT") parts.push(`${label} déjà envoyé pour cette étape`);
+    else parts.push(`${label} non parti, réessayez`);
+  }
+  return parts.length ? `${parts.join(". ")}.` : "Rien n’a été envoyé : aucun moyen n’est branché pour ce client.";
+}
+
+/** Bouton d'envoi automatique (SMS, e-mail), visible seulement quand le propriétaire l'a branché. */
+function AutoNotify({ order }: { order: Order }) {
+  const { backend } = useStore();
+  const [channels, setChannels] = useState<NotifyChannels | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string; tone: "ok" | "error" } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void loadChannels(backend()).then((value) => {
+      if (alive) setChannels(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
+
+  if (!channels?.enabled) return null;
+  const via = [channels.sms ? "SMS" : null, channels.email && order.customer.email ? "e-mail" : null].filter(Boolean).join(" et ");
+
+  async function send() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      setFeedback({ message: describeResult(await backend().notifyCustomer(order.reference)), tone: "ok" });
+    } catch (cause) {
+      setFeedback({ message: errorMessage(cause), tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1">
+      <button type="button" className="btn btn-primary" disabled={busy || !via} onClick={() => void send()}>
+        {busy ? "Envoi…" : `Envoyer au client par ${via || "SMS"}`}
+      </button>
+      <Feedback message={feedback?.message ?? null} tone={feedback?.tone ?? "ok"} />
+    </div>
+  );
+}
 
 function currentBase(): string {
   return typeof window === "undefined" ? "" : siteBase(window.location.origin);
@@ -182,6 +248,7 @@ export function CustomerNotify({ order }: { order: Order }) {
       <p className="rounded-xl bg-surface-alt p-3 text-xs text-muted" data-testid="message-client">
         {text}
       </p>
+      <AutoNotify order={order} />
       <div className="flex flex-wrap gap-2">
         {whatsapp ? (
           <a className="btn btn-primary" href={whatsapp} rel="noopener noreferrer">

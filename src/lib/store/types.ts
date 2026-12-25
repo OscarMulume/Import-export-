@@ -70,6 +70,12 @@ export type StoreSnapshot = {
   slides?: PromoSlide[];
 };
 
+export type NotifyChannels = { enabled: boolean; sms: boolean; email: boolean };
+
+export type NotifyChannelResult = { sent: boolean; to?: string; reason?: "ALREADY_SENT" | "SEND_FAILED" };
+
+export type NotifyResult = { sms?: NotifyChannelResult; email?: NotifyChannelResult };
+
 export type PlaceOrderInput = {
   customer: OrderCustomer;
   lines: CartLine[];
@@ -203,6 +209,11 @@ export interface StoreBackend {
   listPromoCodes(): Promise<PromoCode[]>;
   savePromoCode(draft: PromoDraft): Promise<PromoCode>;
   deletePromoCode(code: string): Promise<void>;
+
+  /** Envoi automatique du suivi au client (SMS, e-mail) : canaux ouverts, éteints par défaut. */
+  notifyChannels(): Promise<NotifyChannels>;
+  /** Envoie au client le message de l'étape de sa commande (jamais deux fois le même). */
+  notifyCustomer(reference: string): Promise<NotifyResult>;
 
   /** Précommande : ouverte ou non, acompte, produits en arrivage (fermée par défaut). */
   preorderInfo(): Promise<PreorderInfo>;

@@ -18,6 +18,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 9. Codes promo (point 5) et correction des variantes à la commande | `supabase/migrations/20261225000500_codes_promo.sql` (générée par un script depuis la fonction de commande des variantes), `lib/promo-codes.ts`, `components/admin/promo-codes-panel.tsx`, commande, suivi, administration des commandes | 350 verts (11 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 10. Précommande avec acompte (point 7), éteinte par défaut | `supabase/migrations/20261225000600_precommandes.sql`, `lib/preorder.ts`, `components/preorder-panel.tsx`, `preorder-card.tsx`, `admin/preorders-panel.tsx`, fiche produit, suivi, onglet Précommandes | 358 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 11. Étoiles des avis sur les cartes et liste d'envies | `components/card-rating.tsx`, `lib/use-review-summaries.ts`, `lib/wishlist.ts`, `lib/use-wishlist.ts`, `components/wishlist-button.tsx`, `wishlist-view.tsx`, page `/envies`, carte et fiche produit | 361 verts (3 nouveaux), build statique vert | — | branche oui ; aucune migration |
+| 12. SMS et e-mails de suivi de commande au client, éteints par défaut | `supabase/migrations/20261225000700_notifications_commandes.sql`, `supabase/functions/order-notify/` (fonction et README), `supabase/functions/_shared/order-messages.ts`, `components/admin/order-delivery.tsx` | 365 verts (4 nouveaux, dont 1 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction non déployée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -175,6 +176,17 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
   liste reste dans ce navigateur, 50 produits au plus ; rien n'est envoyé et aucun compte n'est demandé.
   La page n'est pas indexée par les moteurs de recherche.
 
+### 12. Suivi de commande envoyé au client par SMS ou e-mail
+
+- Dans chaque commande, à côté des boutons WhatsApp et SMS du téléphone, un bouton « Envoyer au client par SMS »
+  (et e-mail si le client en a donné un) apparaît **seulement** quand le propriétaire a branché un fournisseur et
+  mis `ORDER_NOTIFY_ENABLED=oui`. En démonstration et tant que ce n'est pas fait, rien ne change.
+- Rien ne part tout seul : un membre de l'équipe appuie sur le bouton. La fonction vérifie qu'il est de l'équipe,
+  lit la commande côté serveur, et n'envoie jamais deux fois le même message pour la même étape.
+- Le texte est exactement celui des boutons WhatsApp et SMS (un test le vérifie à chaque étape).
+- **ARRÊT :** appliquer `20261225000700_notifications_commandes.sql`, déployer `order-notify` et mettre les
+  secrets. Marche à suivre : `supabase/functions/order-notify/README.md`.
+
 ## Ordre d'application des migrations (aucune n'est appliquée)
 
 1. `20261225000000_variantes.sql`
@@ -184,6 +196,7 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
 5. `20261225000400_avis.sql`
 6. `20261225000500_codes_promo.sql`
 7. `20261225000600_precommandes.sql`
+8. `20261225000700_notifications_commandes.sql`
 
 Chaque migration est rejouée deux fois de suite dans les tests (PGlite) sans erreur.
 

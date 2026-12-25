@@ -37,6 +37,7 @@ const NUMEROS = readFileSync(
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const NOTIFICATIONS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000700_notifications_commandes.sql"), "utf8");
 const PRECOMMANDES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000600_precommandes.sql"), "utf8");
 const PROMO = readFileSync(join(process.cwd(), "supabase/migrations/20261225000500_codes_promo.sql"), "utf8");
 const AVIS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000400_avis.sql"), "utf8");
@@ -66,6 +67,7 @@ async function migrateAll() {
   await db.exec(AVIS);
   await db.exec(PROMO);
   await db.exec(PRECOMMANDES);
+  await db.exec(NOTIFICATIONS);
 }
 
 const USERS = {
@@ -1817,6 +1819,30 @@ describe("précommande avec acompte (PostgreSQL)", () => {
     await db.exec(PRECOMMANDES);
     const res = await db.query<{ ok: boolean }>("select has_table_privilege('anon', 'public.ie_preorders', 'select') as ok");
     expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("trace des envois de suivi (PostgreSQL)", () => {
+  it("l'équipe lit la trace, un visiteur non, et un même envoi ne se répète pas", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    const orderId = (await db.query<{ id: string }>("select id from public.ie_orders where reference = $1", [order.reference])).rows[0].id;
+    await as("service", () =>
+      db.query("insert into public.ie_order_notifications (order_id, status, channel, ok) values ($1, 'pending_payment', 'sms', true)", [orderId]),
+    );
+    await expect(
+      as("service", () =>
+        db.query("insert into public.ie_order_notifications (order_id, status, channel, ok) values ($1, 'pending_payment', 'sms', true)", [orderId]),
+      ),
+    ).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_order_notifications"))).rejects.toThrow();
+    const seen = await as("admin", async () => (await db.query("select * from public.ie_order_notifications")).rows);
+    expect(seen).toHaveLength(1);
+    await expect(as("stranger", async () => (await db.query("select * from public.ie_order_notifications")).rows)).resolves.toEqual([]);
+    await expect(
+      as("admin", () => db.query("insert into public.ie_order_notifications (order_id, status, channel) values ($1, 'paid', 'sms')", [orderId])),
+    ).rejects.toThrow();
+    await db.exec(NOTIFICATIONS);
   });
 });
 

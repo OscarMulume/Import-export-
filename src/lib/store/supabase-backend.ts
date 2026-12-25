@@ -64,6 +64,7 @@ import {
   type StoreSettings,
   type StoreSnapshot,
   type TeamMember,
+  type NotifyChannelResult,
 } from "./types";
 
 export const PRODUCT_IMAGES_BUCKET = "ie-produits";
@@ -653,6 +654,23 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     }
   }
 
+  /** Appel de la fonction Edge order-notify avec le jeton de connexion du membre de l'équipe. */
+  async function callOrderNotify(payload: Record<string, unknown>): Promise<{ response: Response; body: Row }> {
+    const { data } = await client.auth.getSession();
+    const token = data.session?.access_token ?? anonKey;
+    let response: Response;
+    try {
+      response = await fetch(`${url.replace(/\/$/, "")}/functions/v1/order-notify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: anonKey, Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+    }
+    return { response, body: (await response.json().catch(() => ({}))) as Row };
+  }
+
   function returnUrl(): string | undefined {
     if (typeof window === "undefined") return undefined;
     return `${window.location.origin}${window.location.pathname}`;
@@ -1002,6 +1020,40 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
     async deletePromoCode(code: string) {
       const { error } = await client.from("ie_promo_codes").delete().eq("code", code);
       if (error) throw toStoreError(error);
+    },
+
+    async notifyChannels() {
+      const off = { enabled: false, sms: false, email: false };
+      try {
+        const { response, body } = await callOrderNotify({ action: "channels" });
+        if (!response.ok) return off;
+        return { enabled: body.enabled === true, sms: body.sms === true, email: body.email === true };
+      } catch {
+        return off;
+      }
+    },
+
+    async notifyCustomer(reference: string) {
+      const { response, body } = await callOrderNotify({ reference });
+      if (!response.ok) {
+        const messages: Record<string, string> = {
+          NOTIFY_OFF: "L’envoi automatique n’est pas encore ouvert. Utilisez WhatsApp ou SMS depuis votre téléphone.",
+          FORBIDDEN: "Seule l’équipe peut envoyer ce message.",
+          ORDER_NOT_FOUND: "Commande introuvable.",
+          NOTHING_TO_SAY: "Rien à envoyer pour cette étape.",
+        };
+        throw new StoreError("UNKNOWN", messages[str(body.error)] ?? "L’envoi n’a pas pu se faire. Réessayez.");
+      }
+      const results = (body.results ?? {}) as Record<string, Row>;
+      const map = (value?: Row): NotifyChannelResult | undefined =>
+        value
+          ? {
+              sent: value.sent === true,
+              to: str(value.to) || undefined,
+              reason: value.reason === "ALREADY_SENT" || value.reason === "SEND_FAILED" ? value.reason : undefined,
+            }
+          : undefined;
+      return { sms: map(results.sms), email: map(results.email) };
     },
 
     async preorderInfo() {

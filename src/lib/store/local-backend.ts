@@ -824,6 +824,15 @@ export function createLocalBackend(
       writePromos(readPromos().filter((p) => p.code !== code));
     },
 
+    async notifyChannels() {
+      // Démonstration : aucun envoi automatique, l'équipe garde WhatsApp ou SMS depuis son téléphone.
+      return { enabled: false, sms: false, email: false };
+    },
+
+    async notifyCustomer() {
+      throw new StoreError("UNKNOWN", "En démonstration, rien n’est envoyé. Utilisez WhatsApp ou SMS depuis votre téléphone.");
+    },
+
     async preorderInfo() {
       return preorderInfoNow();
     },
