@@ -13,6 +13,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 4. Comptes clients sans mot de passe (point 2) | `supabase/migrations/20261225000100_comptes_clients.sql`, `supabase/functions/customer-code/`, `lib/customer-account.ts`, `lib/use-customer-session.ts`, `components/customer-account-panel.tsx`, Mon espace, commande | 292 verts (10 nouveaux, dont 7 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction Edge non déployée (ARRÊT)** |
 | 5. Bot de la boutique amélioré (demande d'Oscar du 25/12) | `lib/bot.ts`, `components/store-bot.tsx` | 298 verts (6 nouveaux) | — | branche oui |
 | 6. Journal des actions, traçabilité (demande d'Oscar du 25/12, point 12) | `supabase/migrations/20261225000200_journal.sql`, `lib/audit.ts`, `components/admin/journal-panel.tsx`, onglet Journal | 306 verts (8 nouveaux, dont 5 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
+| 7. Vérification par e-mail et envoi réel des SMS et e-mails (demande d'Oscar du 25/12) | `supabase/migrations/20261225000300_email_clients.sql`, `supabase/functions/_shared/messaging.ts`, `supabase/functions/customer-code/` (fonction et README), `lib/customer-account.ts`, `components/customer-account-panel.tsx`, les deux sources de données | 331 verts (25 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction non déployée, aucun compte ouvert, aucune clé (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -89,3 +90,25 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
 - Ajout seul : personne ne peut modifier ni effacer le journal, même le propriétaire. Lecture par le propriétaire
   seulement, dans le nouvel onglet **Journal** (recherche par personne, produit ou commande ; numéros d'argent
   masqués à l'écran). En démonstration locale, le journal reste vide.
+
+### 7. Vérification par e-mail et envoi réel des SMS et e-mails
+
+- Le client connecté peut lier une adresse e-mail : il reçoit un code par e-mail et le tape pour la confirmer.
+  Ensuite, à la connexion, il choisit « Par SMS » ou « Par e-mail ». Le code par e-mail part **seulement** vers
+  l'adresse déjà confirmée sur ce numéro : personne ne peut se faire envoyer le code d'un autre client.
+- Un code de confirmation d'e-mail n'ouvre jamais de session, et l'inverse non plus. Même limite partagée :
+  3 codes par heure et par numéro, 5 essais par code, 10 minutes.
+- Envoi réel branché, éteint par défaut, sur quatre fournisseurs : Plivo ou Twilio pour les SMS, Brevo ou Resend
+  pour les e-mails. Mode `simule` pour un essai : le message s'écrit dans les journaux, rien ne part.
+  Un fournisseur à qui il manque un secret reste éteint. Les journaux ne montrent jamais un numéro entier ni une clé.
+- Textes des messages : `codeSms` et `codeEmail` dans `supabase/functions/_shared/messaging.ts` (aucun lien dans
+  l'e-mail, pour ne ressembler à aucun hameçonnage). À relire par Oscar avant le premier envoi réel.
+- Prix relevés le 25/12/2026 :
+  - E-mail : Brevo gratuit jusqu'à 300 par jour (https://www.brevo.com/features/email-api/) ;
+    Resend gratuit jusqu'à 3 000 par mois (https://resend.com/pricing), mais demande un domaine à soi.
+  - SMS vers la RDC : Plivo dès 0,0842 $ sur Vodacom, jusqu'à 0,4411 $ selon le réseau
+    (https://www.plivo.com/sms/pricing/cd/) ; Twilio 0,2994 $ (https://www.twilio.com/en-us/sms/pricing/cd).
+  - L'API SMS d'Orange RDC est marquée « dépréciée » sur son site : non branchée.
+- **ARRÊT :** appliquer `20261225000300_email_clients.sql` (après `000100`), déployer `customer-code`, ouvrir un
+  compte chez un fournisseur et mettre les secrets. Marche à suivre : `supabase/functions/customer-code/README.md`.
+

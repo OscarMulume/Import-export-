@@ -1,7 +1,15 @@
 import type { Product, ProductVariant } from "../catalogue";
 import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
-import type { CodeRequest, CustomerAccount, CustomerSession, SavedAddress, SavedAddressDraft } from "../customer-account";
+import type {
+  CodeChannel,
+  CodeChannels,
+  CodeRequest,
+  CustomerAccount,
+  CustomerSession,
+  SavedAddress,
+  SavedAddressDraft,
+} from "../customer-account";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
@@ -172,12 +180,18 @@ export interface StoreBackend {
   placeOrder(input: PlaceOrderInput): Promise<Order>;
 
   /** Comptes clients sans mot de passe (code par SMS / WhatsApp). */
-  requestCustomerCode(phone: string): Promise<CodeRequest>;
+  /** Canaux ouverts pour recevoir un code (SMS, e-mail). */
+  customerCodeChannels(): Promise<CodeChannels>;
+  requestCustomerCode(phone: string, channel?: CodeChannel): Promise<CodeRequest>;
   verifyCustomerCode(phone: string, code: string): Promise<CustomerSession>;
   loadCustomerAccount(token: string): Promise<CustomerAccount>;
   saveCustomerAddress(token: string, draft: SavedAddressDraft): Promise<SavedAddress>;
   deleteCustomerAddress(token: string, id: string): Promise<void>;
   signOutCustomer(token: string): Promise<void>;
+  /** Envoie un code à une nouvelle adresse e-mail du client connecté. */
+  requestEmailLink(token: string, email: string): Promise<CodeRequest>;
+  confirmCustomerEmail(token: string, code: string): Promise<{ email: string }>;
+  removeCustomerEmail(token: string): Promise<void>;
   trackOrder(reference: string, phone: string): Promise<Order | null>;
   declarePayment(reference: string, phone: string): Promise<Order>;
 

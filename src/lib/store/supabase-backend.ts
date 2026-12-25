@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Product, ProductVariant } from "../catalogue";
-import type { SavedAddress, SavedAddressDraft } from "../customer-account";
+import type { CodeChannel, SavedAddress, SavedAddressDraft } from "../customer-account";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
@@ -118,6 +118,50 @@ function mapChatThreadRow(row: Row): ChatThread {
     lastPreview: str(row.last_preview),
     createdAt: str(row.created_at),
   };
+}
+
+/** Appel de la fonction Edge customer-code (envoi des codes par SMS ou e-mail). */
+async function callCustomerCode(payload: Record<string, unknown>): Promise<{ response: Response; body: Record<string, unknown> }> {
+  const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+  const key = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "").trim();
+  if (!base || !key) throw codeRequestError("LOGIN_UNAVAILABLE");
+  let response: Response;
+  try {
+    response = await fetch(`${base}/functions/v1/customer-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: key, Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+  }
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  return { response, body };
+}
+
+/** Message clair pour chaque refus de la fonction customer-code. */
+export function codeRequestError(error: unknown): StoreError {
+  switch (error) {
+    case "TOO_MANY_CODES":
+      return new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
+    case "INVALID_PHONE":
+      return new StoreError("UNKNOWN", "Indiquez un numéro congolais valide, par exemple 081 234 5678.");
+    case "INVALID_EMAIL":
+      return new StoreError("UNKNOWN", "Indiquez une adresse e-mail valide.");
+    case "NO_EMAIL":
+      return new StoreError("UNKNOWN", "Aucune adresse e-mail n’est confirmée sur ce numéro. Demandez le code par SMS.");
+    case "SESSION_EXPIRED":
+      return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+    case "CHANNEL_UNAVAILABLE":
+      return new StoreError("LOGIN_UNAVAILABLE", "Ce moyen d’envoi n’est pas encore ouvert. Essayez l’autre.");
+    case "SEND_FAILED":
+      return new StoreError("UNKNOWN", "Le code n’a pas pu partir. Réessayez dans un instant.");
+    default:
+      return new StoreError(
+        "LOGIN_UNAVAILABLE",
+        "La connexion par code n’est pas encore ouverte. Vous pouvez commander sans compte et suivre votre commande avec sa référence.",
+      );
+  }
 }
 
 export function mapCustomerChat(value: unknown): CustomerChat | null {
@@ -612,29 +656,39 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
       return mapOrderJson(data);
     },
 
-    async requestCustomerCode(phone: string) {
-      const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim().replace(/\/$/, "");
-      const key = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "").trim();
-      const closed = new StoreError(
-        "LOGIN_UNAVAILABLE",
-        "La connexion par code n’est pas encore ouverte. Vous pouvez commander sans compte et suivre votre commande avec sa référence.",
-      );
-      if (!base || !key) throw closed;
-      let response: Response;
+    async customerCodeChannels() {
       try {
-        response = await fetch(`${base}/functions/v1/customer-code`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", apikey: key, Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ phone: phone.trim() }),
-        });
+        const { response, body } = await callCustomerCode({ action: "channels" });
+        if (!response.ok) return { sms: false, email: false };
+        return { sms: body.sms === true, email: body.email === true };
       } catch {
-        throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+        return { sms: false, email: false };
       }
-      const body = (await response.json().catch(() => ({}))) as { error?: string; sent?: boolean };
-      if (response.ok && body.sent) return { channel: "sms" as const };
-      if (body.error === "TOO_MANY_CODES") throw new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
-      if (body.error === "INVALID_PHONE") throw new StoreError("UNKNOWN", "Indiquez un numéro de téléphone valide.");
-      throw closed;
+    },
+
+    async requestCustomerCode(phone: string, channel: CodeChannel = "sms") {
+      const { response, body } = await callCustomerCode({ phone: phone.trim(), channel });
+      if (response.ok && body.sent) return { channel, to: typeof body.to === "string" ? body.to : undefined };
+      throw codeRequestError(body.error);
+    },
+
+    async requestEmailLink(token: string, email: string) {
+      const { response, body } = await callCustomerCode({ action: "link-email", token, email: email.trim() });
+      if (response.ok && body.sent) return { channel: "email" as const, to: typeof body.to === "string" ? body.to : undefined };
+      throw codeRequestError(body.error);
+    },
+
+    async confirmCustomerEmail(token: string, code: string) {
+      const data = await rpc<Row>("ie_customer_confirm_email", { p_token: token, p_code: code.trim() });
+      if (data.error === "INVALID_CODE") {
+        const left = Math.max(0, Math.floor(num(data.attemptsLeft)));
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      return { email: str(data.email) };
+    },
+
+    async removeCustomerEmail(token: string) {
+      await rpc<unknown>("ie_customer_remove_email", { p_token: token });
     },
 
     async verifyCustomerCode(phone: string, code: string) {
@@ -650,6 +704,7 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
       const data = await rpc<Row>("ie_customer_account", { p_token: token });
       return {
         phoneKey: str(data.phoneKey),
+        email: typeof data.email === "string" && data.email ? data.email : null,
         orders: (Array.isArray(data.orders) ? data.orders : []).map(mapOrderJson),
         addresses: (Array.isArray(data.addresses) ? (data.addresses as Row[]) : []).map(mapAddressRow),
       };

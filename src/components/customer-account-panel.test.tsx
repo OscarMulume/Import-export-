@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { maskedPhone, readSession, SESSION_KEY, validateAddress } from "@/lib/customer-account";
+import { isValidEmail, maskedEmail, maskedPhone, readSession, SESSION_KEY, validateAddress } from "@/lib/customer-account";
 import { createLocalBackend } from "@/lib/store/local-backend";
 import { StoreProvider } from "@/lib/store-context";
 import { CustomerAccountPanel } from "./customer-account-panel";
@@ -54,7 +54,55 @@ describe("compte client par code (démonstration)", () => {
   });
 });
 
+describe("vérification par e-mail (démonstration)", () => {
+  async function codeFrom(pattern: RegExp): Promise<string> {
+    const notice = await screen.findByText(pattern);
+    return within(notice.closest("p") as HTMLElement).getByText(/^\d{6}$/).textContent ?? "";
+  }
+
+  it("confirme une adresse e-mail puis se connecte avec un code reçu par e-mail", async () => {
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Votre numéro de téléphone"), { target: { value: "0820000002" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recevoir un code" }));
+    const smsCode = await codeFrom(/aucun SMS n’est envoyé/);
+    fireEvent.change(screen.getByLabelText("Code à 6 chiffres"), { target: { value: smsCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Se connecter" }));
+
+    fireEvent.change(await screen.findByLabelText("Adresse e-mail"), { target: { value: "Client@Exemple.cd" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Recevoir un code" })[0]);
+    const linkCode = await codeFrom(/aucun e-mail n’est envoyé/);
+    fireEvent.change(screen.getByLabelText("Code reçu par e-mail"), { target: { value: linkCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirmer l’adresse" }));
+    expect(await screen.findByText("client@exemple.cd")).toBeTruthy();
+    expect(screen.getByText("Confirmée")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Se déconnecter" }));
+    fireEvent.change(await screen.findByLabelText("Votre numéro de téléphone"), { target: { value: "0820000002" } });
+    fireEvent.click(screen.getByLabelText("Par e-mail"));
+    fireEvent.click(screen.getByRole("button", { name: "Recevoir un code" }));
+    const emailCode = await codeFrom(/aucun e-mail n’est envoyé/);
+    fireEvent.change(screen.getByLabelText("Code à 6 chiffres"), { target: { value: emailCode } });
+    fireEvent.click(screen.getByRole("button", { name: "Se connecter" }));
+    expect(await screen.findByText("Connecté avec le numéro … 000 002.")).toBeTruthy();
+  });
+
+  it("refuse l'envoi par e-mail quand aucune adresse n'est confirmée sur le numéro", async () => {
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText("Votre numéro de téléphone"), { target: { value: "0820000003" } });
+    fireEvent.click(await screen.findByLabelText("Par e-mail"));
+    fireEvent.click(screen.getByRole("button", { name: "Recevoir un code" }));
+    expect(await screen.findByText(/Aucune adresse e-mail n’est confirmée sur ce numéro/)).toBeTruthy();
+  });
+});
+
 describe("outils du compte client", () => {
+  it("vérifie et masque une adresse e-mail", () => {
+    expect(isValidEmail("client@exemple.cd")).toBe(true);
+    expect(isValidEmail("pas-un-email")).toBe(false);
+    expect(isValidEmail("a b@exemple.cd")).toBe(false);
+    expect(maskedEmail("client@exemple.cd")).toBe("cl…@exemple.cd");
+  });
+
   it("masque le numéro et vérifie une adresse", () => {
     expect(maskedPhone("820000002")).toBe("… 000 002");
     expect(validateAddress({ label: "", commune: "Gombe", address: "Avenue 1" }, ["Gombe"])).toMatch(/nom/);

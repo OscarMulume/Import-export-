@@ -5,8 +5,11 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import {
   CODE_PATTERN,
   MAX_ADDRESSES,
+  isValidEmail,
   maskedPhone,
   validateAddress,
+  type CodeChannel,
+  type CodeChannels,
   type CustomerAccount,
   type SavedAddressDraft,
 } from "@/lib/customer-account";
@@ -30,17 +33,35 @@ function SignIn() {
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"phone" | "code">("phone");
   const [demoCode, setDemoCode] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [channels, setChannels] = useState<CodeChannels>({ sms: true, email: false });
+  const [channel, setChannel] = useState<CodeChannel>("sms");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const id = useId();
+
+  useEffect(() => {
+    let alive = true;
+    void backend()
+      .customerCodeChannels()
+      .then((open) => {
+        if (!alive) return;
+        setChannels(open);
+        if (!open.sms && open.email) setChannel("email");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
 
   async function ask(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const result = await backend().requestCustomerCode(phone);
+      const result = await backend().requestCustomerCode(phone, channel);
       setDemoCode(result.demoCode ?? null);
+      setSentTo(result.to ?? null);
       setStep("code");
     } catch (cause) {
       setError(message(cause));
@@ -73,7 +94,27 @@ function SignIn() {
         adresses de livraison. Pas de mot de passe : vous recevez un code. Commander sans compte reste possible.
       </p>
       {step === "phone" ? (
-        <form onSubmit={ask} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+        <form onSubmit={ask} className="space-y-2">
+          {channels.sms && channels.email ? (
+            <fieldset className="flex flex-wrap gap-2">
+              <legend className="mb-1 text-sm font-medium">Recevoir le code</legend>
+              {(["sms", "email"] as const).map((option) => (
+                <label
+                  key={option}
+                  className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm ${channel === option ? "border-accent bg-accent/10" : "border-line"}`}
+                >
+                  <input type="radio" name={`${id}-canal`} value={option} checked={channel === option} onChange={() => setChannel(option)} />
+                  {option === "sms" ? "Par SMS" : "Par e-mail"}
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+          {channel === "email" ? (
+            <p className="text-xs text-muted">
+              Le code part vers l’adresse e-mail que vous avez déjà confirmée dans votre compte. La première fois, demandez-le par SMS.
+            </p>
+          ) : null}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="flex-1 space-y-1">
             <label htmlFor={`${id}-tel`} className="text-sm font-medium">
               Votre numéro de téléphone
@@ -93,17 +134,19 @@ function SignIn() {
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? "Envoi…" : "Recevoir un code"}
           </button>
+          </div>
         </form>
       ) : (
         <form onSubmit={verify} className="space-y-2">
           {demoCode ? (
             <p className="rounded-xl bg-warning/10 p-3 text-sm" role="status">
-              <strong>Démonstration :</strong> aucun SMS n’est envoyé. Votre code est{" "}
+              <strong>Démonstration :</strong> aucun {channel === "email" ? "e-mail" : "SMS"} n’est envoyé. Votre code est{" "}
               <span className="font-mono text-base font-semibold">{demoCode}</span>.
             </p>
           ) : (
             <p className="text-sm text-muted" role="status">
-              Code envoyé au {phone}. Il est valable 10 minutes.
+              {channel === "email" ? `Code envoyé par e-mail à ${sentTo ?? "votre adresse"}` : `Code envoyé par SMS au ${phone}`}. Il est
+              valable 10 minutes.
             </p>
           )}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -133,10 +176,157 @@ function SignIn() {
               setStep("phone");
               setCode("");
               setDemoCode(null);
+              setSentTo(null);
               setError(null);
             }}
           >
             Changer de numéro ou redemander un code
+          </button>
+        </form>
+      )}
+      {error ? (
+        <p className="text-sm text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Adresse e-mail du compte : la confirmer avec un code permet ensuite de se connecter par e-mail. */
+function EmailSection({ account, token, onChange }: { account: CustomerAccount; token: string; onChange: () => void }) {
+  const { backend } = useStore();
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [pending, setPending] = useState<{ to: string; demoCode?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (!isValidEmail(email)) {
+      setError("Indiquez une adresse e-mail valide.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await backend().requestEmailLink(token, email);
+      setPending({ to: result.to ?? email.trim(), demoCode: result.demoCode });
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirm(event: FormEvent) {
+    event.preventDefault();
+    if (!CODE_PATTERN.test(code.trim())) {
+      setError("Tapez les 6 chiffres du code reçu.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await backend().confirmCustomerEmail(token, code);
+      setPending(null);
+      setEmail("");
+      setCode("");
+      onChange();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await backend().removeCustomerEmail(token);
+      onChange();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <h3 className="text-title">Mon adresse e-mail</h3>
+      {account.email && !pending ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line p-3 text-sm">
+          <p>
+            <span className="font-medium">{account.email}</span>
+            <span className="ml-2 badge">Confirmée</span>
+          </p>
+          <button type="button" className="min-h-11 px-2 text-xs text-danger hover:underline" disabled={busy} onClick={() => void remove()}>
+            Retirer
+          </button>
+        </div>
+      ) : null}
+      {!account.email && !pending ? (
+        <p className="text-sm text-muted">
+          Ajoutez une adresse e-mail pour recevoir vos codes de connexion par e-mail plutôt que par SMS.
+        </p>
+      ) : null}
+      {pending ? (
+        <form onSubmit={confirm} className="space-y-2 rounded-xl bg-surface-alt p-3">
+          {pending.demoCode ? (
+            <p className="rounded-xl bg-warning/10 p-3 text-sm" role="status">
+              <strong>Démonstration :</strong> aucun e-mail n’est envoyé. Votre code est{" "}
+              <span className="font-mono text-base font-semibold">{pending.demoCode}</span>.
+            </p>
+          ) : (
+            <p className="text-sm text-muted" role="status">
+              Code envoyé à {pending.to}. Il est valable 10 minutes.
+            </p>
+          )}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="flex-1 space-y-1">
+              <label htmlFor={`${id}-code`} className="text-xs font-medium text-muted">
+                Code reçu par e-mail
+              </label>
+              <input
+                id={`${id}-code`}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={code}
+                onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+                className={`${field} font-mono tracking-[0.3em]`}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              Confirmer l’adresse
+            </button>
+          </div>
+          <button type="button" className="min-h-11 text-sm text-accent hover:underline" onClick={() => setPending(null)}>
+            Annuler
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={send} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1 space-y-1">
+            <label htmlFor={`${id}-email`} className="text-xs font-medium text-muted">
+              {account.email ? "Changer d’adresse e-mail" : "Adresse e-mail"}
+            </label>
+            <input
+              id={`${id}-email`}
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={email}
+              maxLength={254}
+              onChange={(event) => setEmail(event.target.value)}
+              className={field}
+            />
+          </div>
+          <button type="submit" className="btn btn-ghost" disabled={busy}>
+            {busy ? "Envoi…" : "Recevoir un code"}
           </button>
         </form>
       )}
@@ -329,6 +519,7 @@ export function CustomerAccountPanel() {
               </ul>
             )}
           </div>
+          <EmailSection account={account} token={session.token} onChange={() => void load()} />
           <Addresses account={account} token={session.token} onChange={() => void load()} />
         </>
       ) : null}

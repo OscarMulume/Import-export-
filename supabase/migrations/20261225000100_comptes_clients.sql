@@ -8,7 +8,7 @@
 -- * La commande sans compte reste possible, exactement comme avant.
 -- * Le code est créé SEULEMENT par la fonction Edge `customer-code` (rôle service), qui l'envoie par SMS ou
 --   WhatsApp. Un visiteur ne peut jamais obtenir un code depuis le navigateur. Tant qu'aucun fournisseur
---   n'est choisi (variable CUSTOMER_CODE_PROVIDER absente), la fonction Edge refuse : la connexion par code
+--   n'est choisi (variable SMS_PROVIDER et EMAIL_PROVIDER absentes, voir 20261225000300), la fonction Edge refuse : la connexion par code
 --   reste fermée en ligne, rien n'est envoyé.
 -- * Code valable 10 minutes, 5 essais au plus, 3 codes par numéro et par heure.
 -- * La base ne garde que l'empreinte du code et du jeton de session (sha256), jamais leur valeur.

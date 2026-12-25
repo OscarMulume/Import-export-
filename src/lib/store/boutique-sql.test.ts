@@ -37,6 +37,7 @@ const NUMEROS = readFileSync(
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
 const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
+const EMAILS = readFileSync(join(process.cwd(), "supabase/migrations/20261225000300_email_clients.sql"), "utf8");
 const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
 const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
 const DOUBLE_AUTH = readFileSync(
@@ -58,6 +59,7 @@ async function migrateAll() {
   await db.exec(VARIANTES);
   await db.exec(COMPTES);
   await db.exec(JOURNAL);
+  await db.exec(EMAILS);
 }
 
 const USERS = {
@@ -186,6 +188,7 @@ beforeEach(async () => {
     delete from public.ie_customer_codes;
     delete from public.ie_customer_sessions;
     delete from public.ie_customer_addresses;
+    delete from public.ie_customer_emails;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
     delete from public.ie_audit_log;
@@ -1344,6 +1347,7 @@ describe("comptes clients par code (PostgreSQL)", () => {
 
   it("la migration des comptes se rejoue sans erreur", async () => {
     await db.exec(COMPTES);
+    await db.exec(EMAILS);
     const res = await db.query<{ ok: boolean }>("select has_function_privilege('anon', 'public.ie_customer_issue_code(text)', 'execute') as ok");
     expect(res.rows[0].ok).toBe(false);
   });
@@ -1404,3 +1408,82 @@ describe("journal des actions (PostgreSQL)", () => {
   });
 });
 
+describe("vérification par e-mail des comptes clients (PostgreSQL)", () => {
+  async function service<T>(sql: string, params: unknown[]): Promise<T> {
+    return as("service", async () => (await db.query<{ r: T }>(sql, params)).rows[0].r);
+  }
+  async function anon<T>(sql: string, params: unknown[]): Promise<T> {
+    return as("anon", async () => (await db.query<{ r: T }>(sql, params)).rows[0].r);
+  }
+  async function signIn(phone: string): Promise<string> {
+    const code = await service<string>("select public.ie_customer_issue_code($1) as r", [phone]);
+    const session = await anon<{ token: string }>("select public.ie_customer_verify_code($1, $2) as r", [phone, code]);
+    return session.token;
+  }
+  async function link(token: string, email: string): Promise<string> {
+    return service<string>("select public.ie_customer_issue_link_code($1, $2) as r", [token, email]);
+  }
+
+  it("le client confirme son e-mail avec le code reçu, puis se connecte par e-mail", async () => {
+    const token = await signIn("+243 810 000 001");
+    const code = await link(token, "  Client.Test@Exemple.cd ");
+    const confirmed = await anon<{ email: string }>("select public.ie_customer_confirm_email($1, $2) as r", [token, code]);
+    expect(confirmed.email).toBe("client.test@exemple.cd");
+    const mine = await anon<{ email: string | null }>("select public.ie_customer_account($1) as r", [token]);
+    expect(mine.email).toBe("client.test@exemple.cd");
+
+    const sent = await service<{ code: string; email: string }>("select public.ie_customer_issue_email_code($1) as r", ["0810000001"]);
+    expect(sent.email).toBe("client.test@exemple.cd");
+    const session = await anon<{ token?: string }>("select public.ie_customer_verify_code($1, $2) as r", ["0810000001", sent.code]);
+    expect(session.token?.length).toBe(64);
+  });
+
+  it("sans e-mail confirmé, aucun code ne part par e-mail", async () => {
+    await expect(service("select public.ie_customer_issue_email_code($1) as r", ["+243 899 999 999"])).rejects.toThrow(/NO_EMAIL/);
+    const token = await signIn("+243 899 999 999");
+    await link(token, "autre@exemple.cd");
+    await expect(service("select public.ie_customer_issue_email_code($1) as r", ["+243 899 999 999"])).rejects.toThrow(/NO_EMAIL/);
+  });
+
+  it("un code de confirmation d'e-mail n'ouvre jamais de session, et l'inverse non plus", async () => {
+    const token = await signIn("+243 810 000 001");
+    const linkCode = await link(token, "client@exemple.cd");
+    await expect(
+      anon("select public.ie_customer_verify_code($1, $2) as r", ["+243 810 000 001", linkCode]),
+    ).rejects.toThrow(/CODE_EXPIRED/);
+    const loginCode = await service<string>("select public.ie_customer_issue_code($1) as r", ["+243 810 000 001"]);
+    await expect(
+      anon("select public.ie_customer_confirm_email($1, $2) as r", [token, loginCode === linkCode ? "000000" : loginCode]),
+    ).resolves.toMatchObject({ error: "INVALID_CODE" });
+  });
+
+  it("refuse une adresse mal formée, bloque après 5 erreurs et partage la limite de 3 codes par heure", async () => {
+    const token = await signIn("+243 810 000 001");
+    await expect(link(token, "pas-un-email")).rejects.toThrow(/INVALID_EMAIL/);
+    const code = await link(token, "client@exemple.cd");
+    const wrong = code === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i += 1) await anon("select public.ie_customer_confirm_email($1, $2) as r", [token, wrong]);
+    await expect(anon("select public.ie_customer_confirm_email($1, $2) as r", [token, code])).rejects.toThrow(/CODE_LOCKED/);
+    await link(token, "client@exemple.cd");
+    await expect(link(token, "client@exemple.cd")).rejects.toThrow(/TOO_MANY_CODES/);
+  });
+
+  it("le navigateur ne peut ni créer de code ni lire les e-mails ; le client peut retirer le sien", async () => {
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_email_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_link_code('x', 'a@b.cd')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_emails"))).rejects.toThrow();
+    const token = await signIn("+243 810 000 001");
+    await anon("select public.ie_customer_confirm_email($1, $2) as r", [token, await link(token, "client@exemple.cd")]);
+    await as("anon", () => db.query("select public.ie_customer_remove_email($1)", [token]));
+    const mine = await anon<{ email: string | null }>("select public.ie_customer_account($1) as r", [token]);
+    expect(mine.email).toBeNull();
+  });
+
+  it("la migration se rejoue sans erreur", async () => {
+    await db.exec(EMAILS);
+    const res = await db.query<{ ok: boolean }>(
+      "select has_function_privilege('anon', 'public.ie_customer_issue_email_code(text)', 'execute') as ok",
+    );
+    expect(res.rows[0].ok).toBe(false);
+  });
+});

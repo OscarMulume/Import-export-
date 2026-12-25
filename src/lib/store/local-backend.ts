@@ -46,7 +46,15 @@ import {
   type DeliveryTracking,
   type StartedDelivery,
 } from "../delivery";
-import { MAX_ADDRESSES, validateAddress, type SavedAddress, type SavedAddressDraft } from "../customer-account";
+import {
+  MAX_ADDRESSES,
+  isValidEmail,
+  maskedEmail,
+  validateAddress,
+  type CodeChannel,
+  type SavedAddress,
+  type SavedAddressDraft,
+} from "../customer-account";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -78,6 +86,10 @@ type LocalAccounts = {
   codes: Record<string, { code: string; expiresAt: string; attempts: number; issued: string[] }>;
   sessions: Record<string, { phoneKey: string; expiresAt: string }>;
   addresses: Record<string, SavedAddress[]>;
+  /** E-mail confirmé de chaque numéro (absent dans les anciennes données). */
+  emails?: Record<string, string>;
+  /** Code en attente pour confirmer une nouvelle adresse e-mail. */
+  links?: Record<string, { code: string; email: string; expiresAt: string; attempts: number }>;
 };
 
 type LocalChatThread = ChatThread & { token: string };
@@ -499,10 +511,19 @@ export function createLocalBackend(
       return order;
     },
 
-    async requestCustomerCode(phone: string) {
+    async customerCodeChannels() {
+      // Démonstration : les deux canaux sont simulés, le code est montré à l'écran.
+      return { sms: true, email: true };
+    },
+
+    async requestCustomerCode(phone: string, channel: CodeChannel = "sms") {
       const key = phoneKey(phone);
       if (key.length < 8) throw new StoreError("UNKNOWN", "Indiquez un numéro de téléphone valide.");
       const accounts = readAccounts();
+      const email = accounts.emails?.[key];
+      if (channel === "email" && !email) {
+        throw new StoreError("UNKNOWN", "Aucune adresse e-mail n’est confirmée sur ce numéro. Demandez le code par SMS.");
+      }
       const at = now();
       const recent = (accounts.codes[key]?.issued ?? []).filter((t) => at.getTime() - new Date(t).getTime() < 3600_000);
       if (recent.length >= 3) {
@@ -516,8 +537,8 @@ export function createLocalBackend(
         issued: [...recent, at.toISOString()],
       };
       writeAccounts(accounts);
-      // Démonstration : aucun SMS n'est envoyé, le code est montré à l'écran.
-      return { channel: "demonstration" as const, demoCode: code };
+      // Démonstration : aucun SMS ni e-mail n'est envoyé, le code est montré à l'écran.
+      return { channel: "demonstration" as const, demoCode: code, to: channel === "email" && email ? maskedEmail(email) : undefined };
     },
 
     async verifyCustomerCode(phone: string, code: string) {
@@ -549,7 +570,7 @@ export function createLocalBackend(
         .filter((order) => phoneKey(order.customer.phone) === key)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 50);
-      return { phoneKey: key, orders, addresses: accounts.addresses[key] ?? [] };
+      return { phoneKey: key, email: accounts.emails?.[key] ?? null, orders, addresses: accounts.addresses[key] ?? [] };
     },
 
     async saveCustomerAddress(token: string, draft: SavedAddressDraft) {
@@ -586,6 +607,44 @@ export function createLocalBackend(
     async signOutCustomer(token: string) {
       const accounts = readAccounts();
       delete accounts.sessions[token];
+      writeAccounts(accounts);
+    },
+
+    async requestEmailLink(token: string, email: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const clean = email.trim().toLowerCase();
+      if (!isValidEmail(clean)) throw new StoreError("UNKNOWN", "Indiquez une adresse e-mail valide.");
+      const code = String(Math.floor(random() * 1_000_000)).padStart(6, "0");
+      accounts.links = { ...accounts.links, [key]: { code, email: clean, expiresAt: new Date(now().getTime() + 10 * 60_000).toISOString(), attempts: 0 } };
+      writeAccounts(accounts);
+      return { channel: "demonstration" as const, demoCode: code, to: maskedEmail(clean) };
+    },
+
+    async confirmCustomerEmail(token: string, code: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const entry = accounts.links?.[key];
+      if (!entry || !entry.code || new Date(entry.expiresAt).getTime() <= now().getTime()) {
+        throw new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+      }
+      if (entry.attempts >= 5) throw new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+      if (entry.code !== code.trim()) {
+        entry.attempts += 1;
+        writeAccounts(accounts);
+        const left = Math.max(0, 5 - entry.attempts);
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      entry.code = "";
+      accounts.emails = { ...accounts.emails, [key]: entry.email };
+      writeAccounts(accounts);
+      return { email: entry.email };
+    },
+
+    async removeCustomerEmail(token: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      if (accounts.emails) delete accounts.emails[key];
       writeAccounts(accounts);
     },
 
