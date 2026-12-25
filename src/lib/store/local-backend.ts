@@ -755,6 +755,14 @@ export function createLocalBackend(
       return product.stock;
     },
 
+    async listAuditLog() {
+      return [];
+    },
+
+    async logAdminSignIn() {
+      // Démonstration locale : pas de journal (il fonctionne avec la base en ligne).
+    },
+
     async saveVariant(productId: string, draft: VariantDraft) {
       const label = draft.label.trim();
       if (label.length < 1 || label.length > 60) throw new StoreError("UNKNOWN", "Donnez un libellé (60 caractères au plus).");

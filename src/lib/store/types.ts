@@ -122,6 +122,17 @@ export type VariantDraft = {
   active: boolean;
 };
 
+/** Une ligne du journal des actions (traçabilité), lue par le propriétaire. */
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: string;
+  action: "insert" | "update" | "delete" | "sign_in";
+  entity: string;
+  entityId: string | null;
+  changes: Record<string, { avant: string | null; apres: string | null }>;
+};
+
 export type StoreErrorCode =
   | "INVALID_CUSTOMER"
   | "UNKNOWN_COMMUNE"
@@ -191,6 +202,10 @@ export interface StoreBackend {
   removeTeamMember(email: string): Promise<TeamMember[]>;
 
   listOrders(): Promise<Order[]>;
+  /** Journal des actions de l'équipe (propriétaire seulement ; vide en démonstration locale). */
+  listAuditLog(): Promise<AuditEntry[]>;
+  /** Note la connexion d'un membre de l'équipe dans le journal (sans effet en démonstration). */
+  logAdminSignIn(): Promise<void>;
   setOrderStatus(reference: string, status: OrderStatus, note?: string): Promise<Order>;
   saveProduct(draft: ProductDraft): Promise<Product>;
   adjustStock(productId: string, delta: number, reason: StockReason, note?: string): Promise<number>;

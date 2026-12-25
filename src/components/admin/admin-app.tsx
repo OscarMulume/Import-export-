@@ -13,6 +13,7 @@ import { SettingsPanel, ZonesPanel } from "./settings-panels";
 import { ShowcasePanel } from "./showcase-panel";
 import { ChatPanel } from "./chat-panel";
 import { SuppliersPanel } from "./suppliers-panel";
+import { JournalPanel } from "./journal-panel";
 import { TeamPanel } from "./team-panel";
 import { SecondFactorChallenge, SecondFactorSetup } from "./second-factor";
 
@@ -26,7 +27,8 @@ type Tab =
   | "achats"
   | "livraison"
   | "reglages"
-  | "equipe";
+  | "equipe"
+  | "journal";
 
 type Espace = "site" | "code";
 
@@ -42,6 +44,7 @@ const TABS: { id: Tab; label: string; ownerOnly?: boolean }[] = [
   { id: "livraison", label: "Livraison" },
   { id: "reglages", label: "Paiements et réglages" },
   { id: "equipe", label: "Équipe et rôles", ownerOnly: true },
+  { id: "journal", label: "Journal", ownerOnly: true },
 ];
 
 function GoogleSignIn({ onError }: { onError: (message: string) => void }) {
@@ -239,6 +242,12 @@ export function AdminApp() {
     }
   }, [backend]);
 
+  // Traçabilité : chaque connexion d'un membre de l'équipe est notée dans le journal (une fois par 10 minutes).
+  const signedInAdmin = Boolean(session?.isAdmin);
+  useEffect(() => {
+    if (signedInAdmin) void backend().logAdminSignIn();
+  }, [backend, signedInAdmin]);
+
   useEffect(() => {
     queueMicrotask(() => void loadSession());
   }, [loadSession]);
@@ -378,6 +387,7 @@ export function AdminApp() {
             {tab === "livraison" ? <ZonesPanel /> : null}
             {tab === "reglages" ? <SettingsPanel isOwner={isOwner} /> : null}
             {tab === "equipe" && isOwner ? <TeamPanel /> : null}
+            {tab === "journal" && isOwner ? <JournalPanel /> : null}
           </div>
         </>
       )}

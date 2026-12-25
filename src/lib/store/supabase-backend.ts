@@ -48,6 +48,7 @@ import {
   type ProductDraft,
   type StockReason,
   type VariantDraft,
+  type AuditEntry,
   type StoreBackend,
   type StoreSettings,
   type StoreSnapshot,
@@ -814,6 +815,28 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
         p_reason: reason,
         p_note: note?.trim() || null,
       });
+    },
+
+    async listAuditLog() {
+      const { data, error } = await client.from("ie_audit_log").select("*").order("at", { ascending: false }).limit(300);
+      // Sans la table (migration pas encore appliquée), le journal est simplement vide.
+      if (error) return [];
+      return ((data ?? []) as Row[]).map((row) => ({
+        id: Math.floor(num(row.id)),
+        at: str(row.at),
+        actor: str(row.actor),
+        action: (["insert", "update", "delete", "sign_in"].includes(str(row.action)) ? str(row.action) : "update") as AuditEntry["action"],
+        entity: str(row.entity),
+        entityId: str(row.entity_id) || null,
+        changes: (row.changes && typeof row.changes === "object" ? row.changes : {}) as AuditEntry["changes"],
+      }));
+    },
+
+    async logAdminSignIn() {
+      await client.rpc("ie_log_admin_sign_in").then(
+        () => undefined,
+        () => undefined,
+      );
     },
 
     async saveVariant(productId: string, draft: VariantDraft) {

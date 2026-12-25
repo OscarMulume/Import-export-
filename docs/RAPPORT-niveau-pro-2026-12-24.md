@@ -12,6 +12,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 2. Vérifications à chaque demande de fusion (point 13) | `.github/workflows/ci.yml` | lint, typecheck, tests et build statique sur GitHub : verts sur la PR #6 | — | branche oui |
 | 4. Comptes clients sans mot de passe (point 2) | `supabase/migrations/20261225000100_comptes_clients.sql`, `supabase/functions/customer-code/`, `lib/customer-account.ts`, `lib/use-customer-session.ts`, `components/customer-account-panel.tsx`, Mon espace, commande | 292 verts (10 nouveaux, dont 7 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction Edge non déployée (ARRÊT)** |
 | 5. Bot de la boutique amélioré (demande d'Oscar du 25/12) | `lib/bot.ts`, `components/store-bot.tsx` | 298 verts (6 nouveaux) | — | branche oui |
+| 6. Journal des actions, traçabilité (demande d'Oscar du 25/12, point 12) | `supabase/migrations/20261225000200_journal.sql`, `lib/audit.ts`, `components/admin/journal-panel.tsx`, onglet Journal | 306 verts (8 nouveaux, dont 5 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -76,3 +77,15 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
 - ouvrir le suivi d'une référence collée (IE-…) ; expliquer le compte sans mot de passe ;
 - passer la main à une personne : bouton « Écrire à la boutique » qui ouvre la discussion intégrée ;
 - boutons et liens de 44 px. Aucun contact, prix ou délai inventé.
+
+### 6. Journal des actions (traçabilité)
+
+- Chaque changement fait dans l'administration est écrit dans `ie_audit_log` par la base elle-même (déclencheurs) :
+  qui (adresse du compte), quand, quelle table et quelle ligne, et les champs changés avant → après.
+  Suivis : produits, tailles/couleurs, réglages (dont les numéros de réception de l'argent), zones, équipe,
+  affiches, fournisseurs, achats, et le statut des commandes. Les commandes passées par les clients et leurs
+  données personnelles ne sont pas notées.
+- Les connexions de l'équipe sont notées (une ligne par membre et par 10 minutes).
+- Ajout seul : personne ne peut modifier ni effacer le journal, même le propriétaire. Lecture par le propriétaire
+  seulement, dans le nouvel onglet **Journal** (recherche par personne, produit ou commande ; numéros d'argent
+  masqués à l'écran). En démonstration locale, le journal reste vide.

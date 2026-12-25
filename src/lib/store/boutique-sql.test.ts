@@ -36,6 +36,7 @@ const NUMEROS = readFileSync(
 );
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const JOURNAL = readFileSync(join(process.cwd(), "supabase/migrations/20261225000200_journal.sql"), "utf8");
 const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
 const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
 const DOUBLE_AUTH = readFileSync(
@@ -56,6 +57,7 @@ async function migrateAll() {
   await db.exec(DOUBLE_AUTH);
   await db.exec(VARIANTES);
   await db.exec(COMPTES);
+  await db.exec(JOURNAL);
 }
 
 const USERS = {
@@ -186,6 +188,7 @@ beforeEach(async () => {
     delete from public.ie_customer_addresses;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
+    delete from public.ie_audit_log;
   `);
 });
 
@@ -1343,6 +1346,61 @@ describe("comptes clients par code (PostgreSQL)", () => {
     await db.exec(COMPTES);
     const res = await db.query<{ ok: boolean }>("select has_function_privilege('anon', 'public.ie_customer_issue_code(text)', 'execute') as ok");
     expect(res.rows[0].ok).toBe(false);
+  });
+});
+
+describe("journal des actions (PostgreSQL)", () => {
+  type Entry = { actor: string; action: string; entity: string; entity_id: string; changes: Record<string, { avant: string | null; apres: string | null }> };
+
+  async function journal(): Promise<Entry[]> {
+    const res = await db.query<Entry>("select actor, action, entity, entity_id, changes from public.ie_audit_log order by id");
+    return res.rows;
+  }
+
+  it("note qui a changé un prix, avec l'avant et l'après", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await as("helper", () => db.query("update public.ie_products set price_usd = 17 where id = $1", [id]));
+    const [entry] = (await journal()).filter((e) => e.entity === "ie_products");
+    expect(entry.actor).toBe("aide@example.com");
+    expect(entry.action).toBe("update");
+    expect(entry.entity_id).toBe(id);
+    expect(entry.changes.price_usd).toEqual({ avant: "16.00", apres: "17.00" });
+  });
+
+  it("note le statut d'une commande, mais pas la commande passée par le client", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    const order = await placeOrder([{ productId: id, quantity: 1 }]);
+    expect((await journal()).filter((e) => e.entity === "ie_orders")).toEqual([]);
+    await as("admin", () => db.query("select public.ie_set_order_status($1, 'preparing')", [order.reference]));
+    const entries = (await journal()).filter((e) => e.entity === "ie_orders");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ actor: "patron@example.com", entity_id: order.reference });
+    expect(Object.keys(entries[0].changes)).toEqual(["status"]);
+    expect(JSON.stringify(entries[0])).not.toContain(customer.phone);
+  });
+
+  it("note les connexions de l'équipe, une fois par tranche de 10 minutes", async () => {
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    expect((await journal()).filter((e) => e.action === "sign_in")).toHaveLength(1);
+    await expect(as("stranger", () => db.query("select public.ie_log_admin_sign_in()"))).rejects.toThrow(/FORBIDDEN/);
+  });
+
+  it("seul le propriétaire lit le journal, et personne ne peut le modifier", async () => {
+    await as("admin", () => db.query("select public.ie_log_admin_sign_in()"));
+    const owner = await as("admin", () => db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log"));
+    expect(owner.rows[0].n).toBe(1);
+    const helper = await as("helper", () => db.query<{ n: number }>("select count(*)::int as n from public.ie_audit_log"));
+    expect(helper.rows[0].n).toBe(0);
+    await expect(as("anon", () => db.query("select * from public.ie_audit_log"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("delete from public.ie_audit_log"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("insert into public.ie_audit_log (actor, action, entity) values ('x', 'insert', 'y')"))).rejects.toThrow();
+  });
+
+  it("la migration du journal se rejoue sans erreur", async () => {
+    await db.exec(JOURNAL);
+    const res = await db.query<{ n: number }>("select count(*)::int as n from pg_trigger where tgname = 'ie_audit'");
+    expect(res.rows[0].n).toBeGreaterThanOrEqual(9);
   });
 });
 
