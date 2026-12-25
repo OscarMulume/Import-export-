@@ -9,6 +9,7 @@ import { ProductReviews } from "@/components/product-reviews";
 import { ProductVisual } from "@/components/product-visual";
 import { QrCode } from "@/components/qr-code";
 import { StockBadge } from "@/components/stock-badge";
+import { WishlistButton } from "@/components/wishlist-button";
 import { activeVariants } from "@/lib/catalogue";
 import { formatCdf, formatUsd } from "@/lib/money";
 import { productLink } from "@/lib/qr";
@@ -144,6 +145,7 @@ export function ProductDetail() {
                   className="btn btn-primary w-full sm:w-auto"
                 />
               )}
+              <WishlistButton productId={product.id} productName={product.name} className="border border-line" />
               {question ? (
                 <a href={question} className="btn btn-ghost w-full sm:w-auto" rel="noopener noreferrer">
                   Poser une question sur WhatsApp

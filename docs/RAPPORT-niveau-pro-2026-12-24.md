@@ -17,6 +17,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 | 8. Avis clients vérifiés et modérés (point 6) | `supabase/migrations/20261225000400_avis.sql`, `lib/reviews.ts`, `components/stars.tsx`, `product-reviews.tsx`, `review-form.tsx`, `admin/reviews-panel.tsx`, fiche produit, suivi de commande, onglet Avis clients | 339 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 9. Codes promo (point 5) et correction des variantes à la commande | `supabase/migrations/20261225000500_codes_promo.sql` (générée par un script depuis la fonction de commande des variantes), `lib/promo-codes.ts`, `components/admin/promo-codes-panel.tsx`, commande, suivi, administration des commandes | 350 verts (11 nouveaux, dont 6 en PostgreSQL) | — | branche oui ; **migration non appliquée (ARRÊT)** |
 | 10. Précommande avec acompte (point 7), éteinte par défaut | `supabase/migrations/20261225000600_precommandes.sql`, `lib/preorder.ts`, `components/preorder-panel.tsx`, `preorder-card.tsx`, `admin/preorders-panel.tsx`, fiche produit, suivi, onglet Précommandes | 358 verts (8 nouveaux, dont 5 en PostgreSQL), build statique vert | — | branche oui ; **migration non appliquée (ARRÊT)** |
+| 11. Étoiles des avis sur les cartes et liste d'envies | `components/card-rating.tsx`, `lib/use-review-summaries.ts`, `lib/wishlist.ts`, `lib/use-wishlist.ts`, `components/wishlist-button.tsx`, `wishlist-view.tsx`, page `/envies`, carte et fiche produit | 361 verts (3 nouveaux), build statique vert | — | branche oui ; aucune migration |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -165,6 +166,14 @@ Le bot d'Oscar est l'assistant de la bulle d'aide (`lib/bot.ts`, réponses par r
   produit à variantes, le stock reçu se règle encore taille par taille dans « Produits et stock ».
 - **ARRÊT :** appliquer `20261225000600_precommandes.sql` (après `000500`), puis ouvrir la précommande si Oscar
   le souhaite.
+
+### 11. Étoiles et liste d'envies
+
+- Les cartes du catalogue montrent la note moyenne et le nombre d'avis publiés, seulement s'il y en a. Un seul
+  appel pour toute la page, relu après 5 minutes ou dès qu'un avis est publié ou masqué.
+- Un cœur sur chaque carte et sur la fiche ajoute le produit à « Mes envies » (nouvelle page, dans le menu). La
+  liste reste dans ce navigateur, 50 produits au plus ; rien n'est envoyé et aucun compte n'est demandé.
+  La page n'est pas indexée par les moteurs de recherche.
 
 ## Ordre d'application des migrations (aucune n'est appliquée)
 

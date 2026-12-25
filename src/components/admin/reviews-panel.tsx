@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Stars } from "@/components/stars";
 import { REVIEW_STATUS_LABELS, type AdminReview, type ReviewStatus } from "@/lib/reviews";
 import { useStore } from "@/lib/store-context";
+import { clearReviewSummaries } from "@/lib/use-review-summaries";
 import { errorMessage, Feedback } from "./fields";
 
 const dateFormat = new Intl.DateTimeFormat("fr-CD", { dateStyle: "short", timeStyle: "short", timeZone: "Africa/Kinshasa" });
@@ -40,6 +41,7 @@ export function ReviewsPanel() {
     setBusy(id);
     try {
       await backend().moderateReview(id, status);
+      clearReviewSummaries();
       await load();
     } catch (cause) {
       setError(errorMessage(cause));
