@@ -36,6 +36,7 @@ const NUMEROS = readFileSync(
 );
 const LIVRAISON = readFileSync(join(process.cwd(), "supabase/migrations/20261214000800_livraison_suivi.sql"), "utf8");
 const LIBERATION = readFileSync(join(process.cwd(), "supabase/migrations/20261214000700_liberation_stock.sql"), "utf8");
+const COMPTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000100_comptes_clients.sql"), "utf8");
 const VARIANTES = readFileSync(join(process.cwd(), "supabase/migrations/20261225000000_variantes.sql"), "utf8");
 const DOUBLE_AUTH = readFileSync(
   join(process.cwd(), "supabase/migrations/20261214000900_double_authentification.sql"),
@@ -54,6 +55,7 @@ async function migrateAll() {
   await db.exec(LIVRAISON);
   await db.exec(DOUBLE_AUTH);
   await db.exec(VARIANTES);
+  await db.exec(COMPTES);
 }
 
 const USERS = {
@@ -179,6 +181,9 @@ beforeEach(async () => {
     update public.ie_settings set online_payment = false, payment_gateway = 'none', demo_mode = true;
     delete from public.ie_stock_movements;
     delete from public.ie_product_variants;
+    delete from public.ie_customer_codes;
+    delete from public.ie_customer_sessions;
+    delete from public.ie_customer_addresses;
     update public.ie_products set stock = 10, active = true, demo = true;
     update public.ie_settings set cash_on_delivery = true, unpaid_release_hours = 24;
   `);
@@ -1218,6 +1223,126 @@ describe("variantes de produit : taille et couleur (PostgreSQL)", () => {
     await addVariant("t-shirt-coton-unisexe", "M", 2);
     await db.exec(VARIANTES);
     expect(await stockOf("t-shirt-coton-unisexe")).toBe(2);
+  });
+});
+
+describe("comptes clients par code (PostgreSQL)", () => {
+  async function issue(phone: string): Promise<string> {
+    return as("service", async () => {
+      const res = await db.query<{ code: string }>("select public.ie_customer_issue_code($1) as code", [phone]);
+      return res.rows[0].code;
+    });
+  }
+
+  async function verify(phone: string, code: string) {
+    return as("anon", async () => {
+      const res = await db.query<{ r: { token?: string; error?: string; attemptsLeft?: number } }>(
+        "select public.ie_customer_verify_code($1, $2) as r",
+        [phone, code],
+      );
+      return res.rows[0].r;
+    });
+  }
+
+  async function account(token: string) {
+    return as("anon", async () => {
+      const res = await db.query<{ a: { phoneKey: string; orders: OrderJson[]; addresses: { id: string; label: string }[] } }>(
+        "select public.ie_customer_account($1) as a",
+        [token],
+      );
+      return res.rows[0].a;
+    });
+  }
+
+  it("un visiteur ne peut jamais obtenir un code depuis le navigateur", async () => {
+    await expect(as("anon", () => db.query("select public.ie_customer_issue_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("admin", () => db.query("select public.ie_customer_issue_code('+243 810 000 001')"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_codes"))).rejects.toThrow();
+    await expect(as("anon", () => db.query("select * from public.ie_customer_addresses"))).rejects.toThrow();
+  });
+
+  it("le bon code ouvre une session qui retrouve toutes les commandes du numéro, quel que soit le format", async () => {
+    const id = await productId("sac-a-dos-urbain");
+    await placeOrder([{ productId: id, quantity: 1 }]);
+    await placeOrder([{ productId: id, quantity: 1 }], "cash", { ...customer, phone: "0810000001" });
+    await placeOrder([{ productId: id, quantity: 1 }], "cash", { ...customer, phone: "+243 899 999 999" });
+
+    const code = await issue("+243810000001");
+    expect(code).toMatch(/^\d{6}$/);
+    const session = await verify("0810 000 001", code);
+    expect(session.token?.length).toBe(64);
+    const mine = await account(session.token!);
+    expect(mine.orders).toHaveLength(2);
+    expect(mine.phoneKey).toBe("810000001");
+
+    const stored = await db.query<{ n: number }>(
+      "select count(*)::int as n from public.ie_customer_sessions where token_hash = $1",
+      [session.token],
+    );
+    expect(stored.rows[0].n).toBe(0);
+  });
+
+  it("un code se sert une seule fois, expire et se bloque après 5 erreurs", async () => {
+    const code = await issue("+243 810 000 001");
+    const wrong = code === "000000" ? "111111" : "000000";
+    expect(await verify("+243 810 000 001", wrong)).toEqual({ error: "INVALID_CODE", attemptsLeft: 4 });
+    for (let i = 0; i < 4; i += 1) await verify("+243 810 000 001", wrong);
+    await expect(verify("+243 810 000 001", code)).rejects.toThrow(/CODE_LOCKED/);
+
+    const second = await issue("+243 810 000 001");
+    expect((await verify("+243 810 000 001", second)).token).toBeTruthy();
+    await expect(verify("+243 810 000 001", second)).rejects.toThrow(/CODE_EXPIRED/);
+
+    const late = await issue("+243 810 000 001");
+    await db.query("update public.ie_customer_codes set expires_at = now() - interval '1 second'");
+    await expect(verify("+243 810 000 001", late)).rejects.toThrow(/CODE_EXPIRED/);
+  });
+
+  it("limite à 3 codes par numéro et par heure", async () => {
+    await issue("+243 820 000 009");
+    await issue("+243 820 000 009");
+    await issue("+243 820 000 009");
+    await expect(issue("+243 820 000 009")).rejects.toThrow(/TOO_MANY_CODES/);
+  });
+
+  it("le client gère ses adresses (5 au plus) ; personne d'autre ne les voit", async () => {
+    const mineToken = (await verify("+243 810 000 001", await issue("+243 810 000 001"))).token!;
+    const otherToken = (await verify("+243 899 999 999", await issue("+243 899 999 999"))).token!;
+    const saved = await as("anon", async () => {
+      const res = await db.query<{ a: { id: string; label: string } }>(
+        "select public.ie_customer_save_address($1, null, 'Maison', 'Limete', 'Avenue des Poids lourds 5') as a",
+        [mineToken],
+      );
+      return res.rows[0].a;
+    });
+    expect(saved.label).toBe("Maison");
+    await expect(
+      as("anon", () => db.query("select public.ie_customer_save_address($1, null, 'Bureau', 'Paris', 'Rue de test 1')", [mineToken])),
+    ).rejects.toThrow(/UNKNOWN_COMMUNE/);
+    expect((await account(mineToken)).addresses.map((a) => a.label)).toEqual(["Maison"]);
+    expect((await account(otherToken)).addresses).toEqual([]);
+
+    await as("anon", () => db.query("select public.ie_customer_delete_address($1, $2)", [otherToken, saved.id]));
+    expect((await account(mineToken)).addresses).toHaveLength(1);
+    for (let i = 0; i < 4; i += 1) {
+      await as("anon", () => db.query("select public.ie_customer_save_address($1, null, $2, 'Gombe', 'Boulevard du 30 juin 1')", [mineToken, `A${i}`]));
+    }
+    await expect(
+      as("anon", () => db.query("select public.ie_customer_save_address($1, null, 'Trop', 'Gombe', 'Boulevard du 30 juin 2')", [mineToken])),
+    ).rejects.toThrow(/TOO_MANY_ADDRESSES/);
+  });
+
+  it("refuse un jeton faux ou expiré, et la déconnexion ferme la session", async () => {
+    await expect(account("x".repeat(64))).rejects.toThrow(/SESSION_EXPIRED/);
+    const token = (await verify("+243 810 000 001", await issue("+243 810 000 001"))).token!;
+    await as("anon", () => db.query("select public.ie_customer_sign_out($1)", [token]));
+    await expect(account(token)).rejects.toThrow(/SESSION_EXPIRED/);
+  });
+
+  it("la migration des comptes se rejoue sans erreur", async () => {
+    await db.exec(COMPTES);
+    const res = await db.query<{ ok: boolean }>("select has_function_privilege('anon', 'public.ie_customer_issue_code(text)', 'execute') as ok");
+    expect(res.rows[0].ok).toBe(false);
   });
 });
 

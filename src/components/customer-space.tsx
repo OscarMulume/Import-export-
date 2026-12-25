@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { forgetMyOrders, OPEN_SHOP_CHAT_EVENT, readMyOrders, type MyOrder } from "@/lib/last-order";
+import { CustomerAccountPanel } from "@/components/customer-account-panel";
 import { QrCode } from "@/components/qr-code";
 import { formatDualPrice } from "@/lib/money";
 import { trackingLink } from "@/lib/notify";
@@ -62,10 +63,13 @@ export function CustomerSpace() {
 
   return (
     <div className="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
+      <div className="lg:col-span-2">
+        <CustomerAccountPanel />
+      </div>
       <section aria-labelledby="mes-commandes" className="card space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="mes-commandes" className="text-lg font-semibold">
-            Mes commandes
+            Commandes de cet appareil
           </h2>
           <button type="button" className="btn btn-ghost btn-compact" onClick={() => void load()}>
             Actualiser

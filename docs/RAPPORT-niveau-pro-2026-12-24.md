@@ -10,6 +10,7 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 |---|---|---|---|---|
 | 1. Recherche, filtres et tri du catalogue | `lib/catalogue-filter.ts`, `components/catalogue-browser.tsx`, `product-grid.tsx`, pages Catalogue et rayon | 264 verts (12 nouveaux), lint et typecheck verts | `recherche-catalogue-2026-12-25` (local) | branche oui |
 | 2. Vérifications à chaque demande de fusion (point 13) | `.github/workflows/ci.yml` | lint, typecheck, tests et build statique sur GitHub : verts sur la PR #6 | — | branche oui |
+| 4. Comptes clients sans mot de passe (point 2) | `supabase/migrations/20261225000100_comptes_clients.sql`, `supabase/functions/customer-code/`, `lib/customer-account.ts`, `lib/use-customer-session.ts`, `components/customer-account-panel.tsx`, Mon espace, commande | 292 verts (10 nouveaux, dont 7 en PostgreSQL) | — | branche oui ; **migration non appliquée, fonction Edge non déployée (ARRÊT)** |
 | 3. Variantes produit, taille et couleur (point 4) | `supabase/migrations/20261225000000_variantes.sql`, `lib/catalogue.ts`, `lib/cart.ts`, les deux sources de données, fiche produit, carte produit, panier, commande, administration | 282 verts (18 nouveaux, dont 9 en PostgreSQL), lint et typecheck verts | — | branche oui ; **migration non appliquée (ARRÊT)** |
 
 ### 1. Recherche, filtres et tri
@@ -47,3 +48,19 @@ Ordre choisi : ce qui a le plus d'effet sur la vente d'abord (recherche, variant
 - **Commande pour l'appliquer (après le oui d'Oscar) :** appliquer le fichier
   `supabase/migrations/20261225000000_variantes.sql` sur le projet `pos-pro-msec` (carte de validation Supabase),
   puis la requête de vérification en fin de fichier.
+
+### 4. Comptes clients sans mot de passe
+
+- **Mon espace → Mon compte :** le client tape son numéro, reçoit un code à 6 chiffres, le tape, et retrouve
+  **toutes** les commandes passées avec ce numéro (sur n'importe quel téléphone), plus jusqu'à 5 adresses
+  enregistrées. « Se déconnecter » ferme la session. La commande sans compte reste possible.
+- **Commande :** un client connecté choisit une adresse enregistrée, qui remplit la commune et l'adresse.
+- **Sécurité :** code valable 10 minutes, 5 essais, 3 codes par numéro et par heure ; la base ne garde que
+  l'empreinte (sha256) du code et du jeton ; session de 30 jours ; tables fermées, tout passe par des fonctions.
+  **Un visiteur ne peut jamais créer un code depuis le navigateur** : seule la fonction Edge `customer-code`
+  (rôle service) le peut, et elle l'envoie.
+- **Interrupteur éteint :** sans `CUSTOMER_CODE_PROVIDER`, la fonction Edge refuse et le site affiche « La connexion
+  par code n'est pas encore ouverte ». Mode `simule` : code écrit dans les journaux Supabase (pour un essai par
+  Oscar seul, jamais avec de vrais clients). En démonstration locale, le code est montré à l'écran.
+- **À fournir par Oscar :** le fournisseur SMS ou WhatsApp (TODO dans la fonction Edge), puis son accord pour
+  appliquer `20261225000100_comptes_clients.sql` et déployer `customer-code`.

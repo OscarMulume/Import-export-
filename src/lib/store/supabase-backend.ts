@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Product, ProductVariant } from "../catalogue";
+import type { SavedAddress, SavedAddressDraft } from "../customer-account";
 import { isOrderStatus, type Order, type OrderStatus } from "../order";
 import { isPaymentMethodId } from "../payment";
 import { validateSlide, type PromoSlide, type PromoSlideDraft } from "../promo";
@@ -188,6 +189,10 @@ export function withVariants(products: Product[], rows: Row[]): Product[] {
     byProduct.set(str(row.product_id), list);
   }
   return products.map((product) => (byProduct.has(product.id) ? { ...product, variants: byProduct.get(product.id) } : product));
+}
+
+export function mapAddressRow(row: Row): SavedAddress {
+  return { id: str(row.id), label: str(row.label), commune: str(row.commune), address: str(row.address) };
 }
 
 export function mapZoneRow(row: Row): DeliveryZone {
@@ -427,6 +432,13 @@ export function toStoreError(error: unknown): StoreError {
       name ? `Choisissez une taille ou une couleur pour « ${name} ».` : "Choisissez une taille ou une couleur.",
     );
   }
+  if (message.includes("SESSION_EXPIRED"))
+    return new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+  if (message.includes("CODE_EXPIRED")) return new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+  if (message.includes("CODE_LOCKED")) return new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+  if (message.includes("INVALID_CODE")) return new StoreError("INVALID_CODE", "Tapez les 6 chiffres du code reçu.");
+  if (message.includes("TOO_MANY_ADDRESSES")) return new StoreError("UNKNOWN", "5 adresses au plus. Supprimez-en une d’abord.");
+  if (message.includes("INVALID_LABEL")) return new StoreError("UNKNOWN", "Donnez un nom à l’adresse (Maison, Bureau…).");
   if (message.includes("USE_VARIANT_STOCK"))
     return new StoreError("UNKNOWN", "Ce produit a des tailles ou des couleurs : réglez le stock de chacune.");
   if (message.includes("DUPLICATE_VARIANT")) return new StoreError("UNKNOWN", "Ce produit a déjà une variante avec ce libellé.");
@@ -597,6 +609,69 @@ export function createSupabaseBackend(url: string, anonKey: string): StoreBacken
         p_payment_method: input.paymentMethod,
       });
       return mapOrderJson(data);
+    },
+
+    async requestCustomerCode(phone: string) {
+      const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+      const key = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "").trim();
+      const closed = new StoreError(
+        "LOGIN_UNAVAILABLE",
+        "La connexion par code n’est pas encore ouverte. Vous pouvez commander sans compte et suivre votre commande avec sa référence.",
+      );
+      if (!base || !key) throw closed;
+      let response: Response;
+      try {
+        response = await fetch(`${base}/functions/v1/customer-code`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", apikey: key, Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ phone: phone.trim() }),
+        });
+      } catch {
+        throw new StoreError("NETWORK", "Connexion impossible. Vérifiez internet puis réessayez.");
+      }
+      const body = (await response.json().catch(() => ({}))) as { error?: string; sent?: boolean };
+      if (response.ok && body.sent) return { channel: "sms" as const };
+      if (body.error === "TOO_MANY_CODES") throw new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
+      if (body.error === "INVALID_PHONE") throw new StoreError("UNKNOWN", "Indiquez un numéro de téléphone valide.");
+      throw closed;
+    },
+
+    async verifyCustomerCode(phone: string, code: string) {
+      const data = await rpc<Row>("ie_customer_verify_code", { p_phone: phone.trim(), p_code: code.trim() });
+      if (data.error === "INVALID_CODE") {
+        const left = Math.max(0, Math.floor(num(data.attemptsLeft)));
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      return { token: str(data.token), phoneKey: str(data.phoneKey), expiresAt: str(data.expiresAt) };
+    },
+
+    async loadCustomerAccount(token: string) {
+      const data = await rpc<Row>("ie_customer_account", { p_token: token });
+      return {
+        phoneKey: str(data.phoneKey),
+        orders: (Array.isArray(data.orders) ? data.orders : []).map(mapOrderJson),
+        addresses: (Array.isArray(data.addresses) ? (data.addresses as Row[]) : []).map(mapAddressRow),
+      };
+    },
+
+    async saveCustomerAddress(token: string, draft: SavedAddressDraft) {
+      return mapAddressRow(
+        await rpc<Row>("ie_customer_save_address", {
+          p_token: token,
+          p_id: draft.id ?? null,
+          p_label: draft.label.trim(),
+          p_commune: draft.commune.trim(),
+          p_address: draft.address.trim(),
+        }),
+      );
+    },
+
+    async deleteCustomerAddress(token: string, id: string) {
+      await rpc<unknown>("ie_customer_delete_address", { p_token: token, p_id: id });
+    },
+
+    async signOutCustomer(token: string) {
+      await rpc<unknown>("ie_customer_sign_out", { p_token: token });
     },
 
     async trackOrder(reference, phone) {

@@ -4,7 +4,7 @@ import { QrCode } from "@/components/qr-code";
 import { trackingLink } from "@/lib/notify";
 import { useSiteBase } from "@/lib/use-site-base";
 import Link from "next/link";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { FlutterwaveCardButton } from "@/components/flutterwave-card-button";
 import { PaymentLogo } from "@/components/payment-logo";
 import { stockIssues } from "@/lib/cart";
@@ -35,6 +35,8 @@ import { whatsappLink } from "@/lib/store/defaults";
 import { zoneForCommune } from "@/lib/store/kinshasa";
 import { useStore } from "@/lib/store-context";
 import { useOnline } from "@/lib/use-online";
+import { useCustomerSession } from "@/lib/use-customer-session";
+import type { SavedAddress } from "@/lib/customer-account";
 
 const FIELD_ORDER: (keyof OrderCustomer)[] = ["name", "phone", "commune", "address", "email", "notes"];
 
@@ -176,6 +178,31 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
   const grandTotal = zone ? addPrices([totals, zone.fee]) : totals;
   const issues = stockIssues(resolved);
   const activeZones = zones.filter((item) => item.active);
+
+  // Client connecté : ses adresses enregistrées remplissent la commune et l'adresse en un geste.
+  const [session] = useCustomerSession();
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    backend()
+      .loadCustomerAccount(session.token)
+      .then((account) => {
+        if (!cancelled) setSavedAddresses(account.addresses);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [backend, session]);
+  const addresses = session ? savedAddresses : [];
+
+  function applySavedAddress(id: string) {
+    const chosen = addresses.find((a) => a.id === id);
+    if (!chosen) return;
+    updateField("commune", chosen.commune);
+    updateField("address", chosen.address);
+  }
 
   function updateField(field: keyof OrderCustomer, value: string) {
     setCustomer((previous) => ({ ...previous, [field]: value }));
@@ -418,7 +445,7 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
           <legend className="sr-only">Vos coordonnées</legend>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-title">Vos coordonnées</h2>
-            <span className="badge bg-accent-soft text-accent">Sans compte</span>
+            <span className="badge bg-accent-soft text-accent">{session ? "Connecté" : "Sans compte"}</span>
           </div>
 
           <TextField
@@ -443,6 +470,26 @@ export function CheckoutFlow({ availableLogos }: { availableLogos: PaymentLogoId
             required
           />
 
+          {addresses.length > 0 ? (
+            <div className="space-y-1">
+              <label htmlFor="champ-adresse-enregistree" className="text-sm font-medium">
+                Utiliser une adresse enregistrée
+              </label>
+              <select
+                id="champ-adresse-enregistree"
+                defaultValue=""
+                onChange={(event) => applySavedAddress(event.target.value)}
+                className="w-full min-h-11 rounded-xl border border-line bg-surface-solid px-3 text-sm outline-none focus:border-accent"
+              >
+                <option value="">Choisir…</option>
+                {addresses.map((address) => (
+                  <option key={address.id} value={address.id}>
+                    {address.label} : {address.address}, {address.commune}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="space-y-1">
             <label htmlFor="champ-commune" className="text-sm font-medium">
               Commune de livraison (Kinshasa)

@@ -1,6 +1,7 @@
 import type { Product, ProductVariant } from "../catalogue";
 import type { ChatMessage, ChatStartInput, ChatStatus, ChatThread, CustomerChat, OpenedChat } from "../chat";
 import type { CartLine } from "../cart";
+import type { CodeRequest, CustomerAccount, CustomerSession, SavedAddress, SavedAddressDraft } from "../customer-account";
 import type { CourierView, DeliveryPosition, DeliveryTracking, StartedDelivery } from "../delivery";
 import type { Money } from "../money";
 import type { Order, OrderCustomer, OrderStatus } from "../order";
@@ -128,6 +129,9 @@ export type StoreErrorCode =
   | "OUT_OF_STOCK"
   | "PRODUCT_UNAVAILABLE"
   | "VARIANT_REQUIRED"
+  | "LOGIN_UNAVAILABLE"
+  | "INVALID_CODE"
+  | "SESSION_EXPIRED"
   | "CASH_DISABLED"
   | "TOO_MANY_ORDERS"
   | "TOO_MANY_MESSAGES"
@@ -155,6 +159,14 @@ export interface StoreBackend {
   readonly kind: "local" | "supabase";
   loadSnapshot(): Promise<StoreSnapshot>;
   placeOrder(input: PlaceOrderInput): Promise<Order>;
+
+  /** Comptes clients sans mot de passe (code par SMS / WhatsApp). */
+  requestCustomerCode(phone: string): Promise<CodeRequest>;
+  verifyCustomerCode(phone: string, code: string): Promise<CustomerSession>;
+  loadCustomerAccount(token: string): Promise<CustomerAccount>;
+  saveCustomerAddress(token: string, draft: SavedAddressDraft): Promise<SavedAddress>;
+  deleteCustomerAddress(token: string, id: string): Promise<void>;
+  signOutCustomer(token: string): Promise<void>;
   trackOrder(reference: string, phone: string): Promise<Order | null>;
   declarePayment(reference: string, phone: string): Promise<Order>;
 

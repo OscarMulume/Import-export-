@@ -46,6 +46,7 @@ import {
   type DeliveryTracking,
   type StartedDelivery,
 } from "../delivery";
+import { MAX_ADDRESSES, validateAddress, type SavedAddress, type SavedAddressDraft } from "../customer-account";
 import { demoSnapshot } from "./defaults";
 import { zoneForCommune } from "./kinshasa";
 import {
@@ -70,6 +71,14 @@ export const LOCAL_SUPPLIERS_KEY = "ie.suppliers.v1";
 export const LOCAL_SUPPLIER_MESSAGES_KEY = "ie.supplier-messages.v1";
 export const LOCAL_CHAT_KEY = "ie.chat.v1";
 export const LOCAL_DELIVERIES_KEY = "ie.deliveries.v1";
+/** Comptes clients de démonstration : codes, sessions et adresses gardés dans ce navigateur seulement. */
+export const LOCAL_ACCOUNTS_KEY = "ie.demo.comptes.v1";
+
+type LocalAccounts = {
+  codes: Record<string, { code: string; expiresAt: string; attempts: number; issued: string[] }>;
+  sessions: Record<string, { phoneKey: string; expiresAt: string }>;
+  addresses: Record<string, SavedAddress[]>;
+};
 
 type LocalChatThread = ChatThread & { token: string };
 type LocalDelivery = DeliveryTracking & { reference: string; token: string };
@@ -334,6 +343,28 @@ export function createLocalBackend(
     return rest;
   }
 
+  function readAccounts(): LocalAccounts {
+    try {
+      const parsed = JSON.parse(storage.getItem(LOCAL_ACCOUNTS_KEY) ?? "null") as LocalAccounts | null;
+      if (parsed && parsed.codes && parsed.sessions && parsed.addresses) return parsed;
+    } catch {
+      // Données illisibles : on repart à zéro.
+    }
+    return { codes: {}, sessions: {}, addresses: {} };
+  }
+
+  function writeAccounts(accounts: LocalAccounts): void {
+    storage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+  }
+
+  function sessionPhone(accounts: LocalAccounts, token: string): string {
+    const session = accounts.sessions[token];
+    if (!session || new Date(session.expiresAt).getTime() <= now().getTime()) {
+      throw new StoreError("SESSION_EXPIRED", "Votre session a expiré. Reconnectez-vous avec un nouveau code.");
+    }
+    return session.phoneKey;
+  }
+
   function newId(): string {
     const hex = Array.from({ length: 32 }, () => Math.floor(random() * 16).toString(16)).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -466,6 +497,96 @@ export function createLocalBackend(
       writeSnapshot(snapshot);
       writeOrders([order, ...orders]);
       return order;
+    },
+
+    async requestCustomerCode(phone: string) {
+      const key = phoneKey(phone);
+      if (key.length < 8) throw new StoreError("UNKNOWN", "Indiquez un numéro de téléphone valide.");
+      const accounts = readAccounts();
+      const at = now();
+      const recent = (accounts.codes[key]?.issued ?? []).filter((t) => at.getTime() - new Date(t).getTime() < 3600_000);
+      if (recent.length >= 3) {
+        throw new StoreError("UNKNOWN", "Trois codes ont déjà été demandés cette heure-ci. Réessayez plus tard.");
+      }
+      const code = String(Math.floor(random() * 1_000_000)).padStart(6, "0");
+      accounts.codes[key] = {
+        code,
+        expiresAt: new Date(at.getTime() + 10 * 60_000).toISOString(),
+        attempts: 0,
+        issued: [...recent, at.toISOString()],
+      };
+      writeAccounts(accounts);
+      // Démonstration : aucun SMS n'est envoyé, le code est montré à l'écran.
+      return { channel: "demonstration" as const, demoCode: code };
+    },
+
+    async verifyCustomerCode(phone: string, code: string) {
+      const key = phoneKey(phone);
+      const accounts = readAccounts();
+      const entry = accounts.codes[key];
+      if (!entry || !entry.code || new Date(entry.expiresAt).getTime() <= now().getTime()) {
+        throw new StoreError("INVALID_CODE", "Ce code a expiré. Demandez-en un nouveau.");
+      }
+      if (entry.attempts >= 5) throw new StoreError("INVALID_CODE", "Trop d’essais. Demandez un nouveau code.");
+      if (entry.code !== code.trim()) {
+        entry.attempts += 1;
+        writeAccounts(accounts);
+        const left = Math.max(0, 5 - entry.attempts);
+        throw new StoreError("INVALID_CODE", left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? "s" : ""}.` : "Trop d’essais. Demandez un nouveau code.");
+      }
+      entry.code = "";
+      const token = newId().replace(/-/g, "") + newId().replace(/-/g, "");
+      const expiresAt = new Date(now().getTime() + 30 * 86_400_000).toISOString();
+      accounts.sessions[token] = { phoneKey: key, expiresAt };
+      writeAccounts(accounts);
+      return { token, phoneKey: key, expiresAt };
+    },
+
+    async loadCustomerAccount(token: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const orders = readOrders()
+        .filter((order) => phoneKey(order.customer.phone) === key)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 50);
+      return { phoneKey: key, orders, addresses: accounts.addresses[key] ?? [] };
+    },
+
+    async saveCustomerAddress(token: string, draft: SavedAddressDraft) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      const communes = readSnapshot().zones.filter((z) => z.active).flatMap((z) => z.communes);
+      const problem = validateAddress(draft, communes);
+      if (problem) throw new StoreError("UNKNOWN", problem);
+      const list = accounts.addresses[key] ?? [];
+      const fields = { label: draft.label.trim(), commune: draft.commune.trim(), address: draft.address.trim() };
+      let saved: SavedAddress;
+      if (draft.id) {
+        const index = list.findIndex((a) => a.id === draft.id);
+        if (index === -1) throw new StoreError("NOT_FOUND", "Adresse introuvable.");
+        saved = { ...list[index], ...fields };
+        list[index] = saved;
+      } else {
+        if (list.length >= MAX_ADDRESSES) throw new StoreError("UNKNOWN", `${MAX_ADDRESSES} adresses au plus.`);
+        saved = { id: newId(), ...fields };
+        list.push(saved);
+      }
+      accounts.addresses[key] = list;
+      writeAccounts(accounts);
+      return saved;
+    },
+
+    async deleteCustomerAddress(token: string, id: string) {
+      const accounts = readAccounts();
+      const key = sessionPhone(accounts, token);
+      accounts.addresses[key] = (accounts.addresses[key] ?? []).filter((a) => a.id !== id);
+      writeAccounts(accounts);
+    },
+
+    async signOutCustomer(token: string) {
+      const accounts = readAccounts();
+      delete accounts.sessions[token];
+      writeAccounts(accounts);
     },
 
     async trackOrder(reference, phone) {
